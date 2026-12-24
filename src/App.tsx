@@ -1,0 +1,418 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ShieldAlert, LogIn, X, Lock, LogOut } from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { ShellHeader, type AppRoute } from './components/ShellHeader';
+import { HomePage } from './components/HomePage';
+import { FindDoctorView } from './components/FindDoctorView';
+import { DoctorRegistrationView } from './components/DoctorRegistrationView';
+import { AdminDashboardView } from './components/AdminDashboardView';
+import { DoctorBookingPage } from './components/DoctorBookingPage';
+import { DoctorDashboardView } from './components/DoctorDashboardView';
+import { ConsultationView } from './components/ConsultationView';
+import {
+  MyAppointmentsView,
+  MyPrescriptionsView,
+  ProfileView,
+  SinglePrescriptionView,
+} from './components/PatientViews';
+import { LegalPage } from './components/LegalPages';
+import type { Appointment } from './lib/types';
+
+function parseRouteFromPath(pathname: string, search = ''): AppRoute {
+  const drMatch = pathname.match(/^\/dr\/([a-z0-9-]+)\/?$/i);
+  if (drMatch && drMatch[1]) {
+    return { view: 'doctor_profile', slug: drMatch[1].toLowerCase() };
+  }
+  const rxMatch = pathname.match(/^\/rx\/([a-zA-Z0-9_-]+)\/?$/);
+  if (rxMatch && rxMatch[1]) {
+    return { view: 'view_prescription', prescriptionId: rxMatch[1] };
+  }
+  const params = new URLSearchParams(search);
+  const rxParam = params.get('rx')?.trim();
+  if (rxParam && /^[a-zA-Z0-9_-]+$/.test(rxParam)) {
+    return { view: 'view_prescription', prescriptionId: rxParam };
+  }
+  if (pathname === '/privacy') return { view: 'privacy' };
+  if (pathname === '/terms') return { view: 'terms' };
+  return { view: 'home' };
+}
+
+function pathForRoute(route: AppRoute): string {
+  if (route.view === 'doctor_profile') return `/dr/${route.slug}`;
+  if (route.view === 'view_prescription') return `/rx/${encodeURIComponent(route.prescriptionId)}`;
+  if (route.view === 'privacy') return '/privacy';
+  if (route.view === 'terms') return '/terms';
+  return '/';
+}
+
+const AppShell: React.FC = () => {
+  const { user, profile, doctorProfile, authReady, authError, clearAuthError, signInWithGoogle, logout } =
+    useAuth();
+  const [route, setRoute] = useState<AppRoute>(() =>
+    parseRouteFromPath(window.location.pathname, window.location.search)
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [activeConsultation, setActiveConsultation] = useState<{
+    appointment: Appointment;
+    pastVisits: Appointment[];
+  } | null>(null);
+  const prevUidRef = useRef<string | null>(null);
+
+  const navigate = useCallback((next: AppRoute) => {
+    setRoute(next);
+    const targetPath = pathForRoute(next);
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    if (next.view !== 'home' || !next.section) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(parseRouteFromPath(window.location.pathname, window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const role = profile?.role;
+
+  // Automatically redirect ayurveez@gmail.com admin straight to the Admin Dashboard after Google login
+  useEffect(() => {
+    if (!authReady) return;
+    const currentUid = user?.uid || null;
+    const isFreshLogin = !prevUidRef.current && currentUid;
+    if (currentUid && role === 'admin') {
+      if (isFreshLogin && (route.view === 'home' || route.view === 'join_doctor' || route.view === 'find_doctor')) {
+        navigate({ view: 'admin_pending' });
+      }
+      prevUidRef.current = currentUid;
+    } else if (!currentUid) {
+      prevUidRef.current = null;
+    } else if (role) {
+      prevUidRef.current = currentUid;
+    }
+  }, [authReady, user, role, route.view, navigate]);
+
+  const requireSignInPrompt = (title: string, subtitle: string) => (
+    <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-5">
+      <div className="w-12 h-12 rounded-2xl bg-[#0D3B2E] text-[#D8B45F] flex items-center justify-center mx-auto">
+        <LogIn className="w-6 h-6" />
+      </div>
+      <div className="space-y-2">
+        <h1 className="font-display text-3xl font-semibold text-[#0D3B2E]">{title}</h1>
+        <p className="text-sm text-[#355248]">{subtitle}</p>
+      </div>
+      <button
+        type="button"
+        onClick={() => void signInWithGoogle('patient')}
+        className="px-7 py-3.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-sm font-semibold cursor-pointer transition-colors"
+      >
+        Sign in with Google
+      </button>
+    </div>
+  );
+
+  const renderUnauthorized = (message: string) => (
+    <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+      <ShieldAlert className="w-10 h-10 text-[#9E7420] mx-auto" />
+      <h1 className="font-display text-3xl font-semibold text-[#0D3B2E]">Access restricted</h1>
+      <p className="text-sm text-[#355248]">{message}</p>
+      <button
+        type="button"
+        onClick={() => navigate({ view: 'home' })}
+        className="px-6 py-3 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-sm font-semibold cursor-pointer"
+      >
+        Back to Home
+      </button>
+    </div>
+  );
+
+  const renderView = () => {
+    if (
+      user &&
+      role !== 'admin' &&
+      (profile?.blocked === true || doctorProfile?.blocked === true)
+    ) {
+      const reason =
+        profile?.blockedReason ||
+        doctorProfile?.blockedReason ||
+        'Your access has been locked by the Ayurveez Connect administrator.';
+      return (
+        <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-5">
+          <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-800 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-3xl font-semibold text-[#0D3B2E]">Account locked</h1>
+            <p className="text-sm text-[#355248]">{reason}</p>
+            <p className="text-xs text-[#4A645B]">
+              For assistance, contact{' '}
+              <a href="mailto:ayurveez@gmail.com" className="text-[#0D3B2E] font-semibold underline">
+                ayurveez@gmail.com
+              </a>
+              .
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void logout().then(() => navigate({ view: 'home' }))}
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-sm font-semibold cursor-pointer"
+          >
+            <LogOut className="w-4 h-4 text-[#D8B45F]" />
+            <span>Sign out</span>
+          </button>
+        </div>
+      );
+    }
+
+    if (!authReady && route.view !== 'home' && route.view !== 'privacy' && route.view !== 'terms') {
+      return (
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-14 space-y-4">
+          <div className="h-10 w-56 rounded-xl bg-[#F2EBD9] animate-pulse" />
+          <div className="h-44 rounded-2xl bg-[#F2EBD9] animate-pulse border border-[#E4D9BE]" />
+        </div>
+      );
+    }
+
+    switch (route.view) {
+      case 'home':
+        return <HomePage navigate={navigate} scrollToSection={route.section} />;
+
+      case 'find_doctor':
+        return (
+          <FindDoctorView
+            onSelectDoctor={(slug) => navigate({ view: 'doctor_profile', slug })}
+          />
+        );
+
+      case 'join_doctor':
+        return <DoctorRegistrationView navigate={navigate} />;
+
+      case 'doctor_profile':
+        return <DoctorBookingPage slug={route.slug} navigate={navigate} />;
+
+      case 'my_appointments':
+        if (!user) {
+          return requireSignInPrompt(
+            'Sign in to view appointments',
+            'Use your Google account to see your booked teleconsultations and video links.'
+          );
+        }
+        return <MyAppointmentsView navigate={navigate} />;
+
+      case 'my_prescriptions':
+        if (!user) {
+          return requireSignInPrompt(
+            'Sign in to view prescriptions',
+            'Only doctor-approved prescriptions linked to your account are shown here.'
+          );
+        }
+        return <MyPrescriptionsView />;
+
+      case 'view_prescription':
+        if (!user) {
+          return requireSignInPrompt(
+            'Sign in to view your prescription',
+            'Please sign in with the Google account registered for this consultation to open, download, or print your prescription.'
+          );
+        }
+        return (
+          <SinglePrescriptionView
+            prescriptionId={route.prescriptionId}
+            navigate={navigate}
+          />
+        );
+
+      case 'profile':
+        if (!user) {
+          return requireSignInPrompt(
+            'Sign in to manage profile',
+            'Update your contact details, age, gender, and preferred language.'
+          );
+        }
+        return <ProfileView />;
+
+      case 'doctor_dashboard':
+      case 'doctor_queue':
+      case 'doctor_prescriptions':
+      case 'doctor_clinics':
+      case 'doctor_link': {
+        if (!user) {
+          return requireSignInPrompt(
+            'Doctor sign-in required',
+            'Sign in with Google to access your clinic queue, booking link, and prescriptions.'
+          );
+        }
+        const tabMap = {
+          doctor_dashboard: 'dashboard',
+          doctor_queue: 'queue',
+          doctor_prescriptions: 'prescriptions',
+          doctor_clinics: 'clinics',
+          doctor_link: 'link',
+        } as const;
+        return (
+          <DoctorDashboardView
+            tab={tabMap[route.view]}
+            navigate={navigate}
+            onOpenConsultation={(appointment, pastVisits) => {
+              setActiveConsultation({ appointment, pastVisits });
+              navigate({ view: 'consultation', appointmentId: appointment.appointmentId });
+            }}
+          />
+        );
+      }
+
+      case 'consultation':
+        if (!user || !doctorProfile || doctorProfile.approvalStatus !== 'approved') {
+          return renderUnauthorized(
+            'Only approved doctors can open patient consultations and write prescriptions.'
+          );
+        }
+        if (!activeConsultation) {
+          return (
+            <DoctorDashboardView
+              tab="queue"
+              navigate={navigate}
+              onOpenConsultation={(appointment, pastVisits) => {
+                setActiveConsultation({ appointment, pastVisits });
+                navigate({ view: 'consultation', appointmentId: appointment.appointmentId });
+              }}
+            />
+          );
+        }
+        return (
+          <ConsultationView
+            appointment={activeConsultation.appointment}
+            pastVisits={activeConsultation.pastVisits}
+            doctor={doctorProfile}
+            onBack={() => navigate({ view: 'doctor_queue' })}
+            onApproved={() => {
+              setActiveConsultation((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      appointment: { ...prev.appointment, status: 'done' },
+                    }
+                  : null
+              );
+            }}
+          />
+        );
+
+      case 'admin_pending':
+      case 'admin_all':
+      case 'admin_patients':
+        if (!user) {
+          return requireSignInPrompt(
+            'Admin sign-in required',
+            'Sign in with the ayurveez@gmail.com Google account to open the admin dashboard.'
+          );
+        }
+        if (role !== 'admin') {
+          return renderUnauthorized(
+            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access the admin dashboard.'
+          );
+        }
+        return (
+          <AdminDashboardView
+            mode={
+              route.view === 'admin_pending'
+                ? 'pending'
+                : route.view === 'admin_patients'
+                  ? 'patients'
+                  : 'all'
+            }
+            onSwitchMode={(nextMode) =>
+              navigate({
+                view:
+                  nextMode === 'pending'
+                    ? 'admin_pending'
+                    : nextMode === 'patients'
+                      ? 'admin_patients'
+                      : 'admin_all',
+              })
+            }
+          />
+        );
+
+      case 'privacy':
+        return <LegalPage type="privacy" onBack={() => navigate({ view: 'home' })} />;
+
+      case 'terms':
+        return <LegalPage type="terms" onBack={() => navigate({ view: 'home' })} />;
+
+      default:
+        return <HomePage navigate={navigate} />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF6EE] text-[#102A22]">
+      <ShellHeader
+        route={route}
+        menuOpen={menuOpen}
+        setMenuOpen={setMenuOpen}
+        navigate={navigate}
+      />
+
+      {authError && (
+        <div className="no-print bg-rose-50 border-b border-rose-200 px-4 py-3">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 text-sm text-rose-800">
+            <span>{authError}</span>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              aria-label="Dismiss error"
+              className="p-1 rounded-lg hover:bg-rose-100 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className="flex-1">{renderView()}</main>
+
+      {route.view !== 'home' && (
+        <footer className="no-print border-t border-[#E4D9BE] bg-[#F2EBD9]/60 py-6 px-4 text-xs text-[#4A645B]">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
+            <span>© {new Date().getFullYear()} Ayurveez Connect — Ayurvedic care, from home.</span>
+            <div className="flex items-center gap-4">
+              <a href="mailto:ayurveez@gmail.com" className="hover:text-[#0D3B2E]">
+                ayurveez@gmail.com
+              </a>
+              <button
+                type="button"
+                onClick={() => navigate({ view: 'privacy' })}
+                className="hover:text-[#0D3B2E] cursor-pointer"
+              >
+                Privacy
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate({ view: 'terms' })}
+                className="hover:text-[#0D3B2E] cursor-pointer"
+              >
+                Terms
+              </button>
+            </div>
+          </div>
+        </footer>
+      )}
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppShell />
+      </AuthProvider>
+    </ErrorBoundary>
+  );
+}

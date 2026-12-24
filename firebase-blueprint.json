@@ -1,0 +1,177 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user account and private profile for Ayurveez Connect.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 600 },
+        "role": { "type": "string", "enum": ["patient", "doctor", "admin"] },
+        "mobile": { "type": "string", "maxLength": 25 },
+        "age": { "type": "number" },
+        "gender": { "type": "string", "enum": ["", "Female", "Male", "Other"] },
+        "preferredLanguage": { "type": "string", "enum": ["en", "hi"] },
+        "blocked": { "type": "boolean" },
+        "blockedReason": { "type": "string", "maxLength": 400 },
+        "welcomeEmailSent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "DoctorPublic": {
+      "title": "DoctorPublic",
+      "description": "Public profile for an Ayurvedic doctor. Only approved profiles are visible to visitors and patients.",
+      "type": "object",
+      "properties": {
+        "doctorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 200000 },
+        "degree": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "experienceYears": { "type": "number" },
+        "registrationNumber": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "stateCouncil": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "specialization": { "type": "string", "maxLength": 160 },
+        "bio": { "type": "string", "maxLength": 1000 },
+        "consultationFee": { "type": "number" },
+        "clinics": { "type": "array", "description": "Up to 10 clinic objects with name, address, timings, and optional phone." },
+        "availableDays": { "type": "array", "description": "Up to 7 weekday names." },
+        "timeSlots": { "type": "array", "description": "Up to 24 slot strings (e.g. 10:00 AM)." },
+        "languages": { "type": "array", "description": "Up to 6 spoken languages." },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected", "locked"] },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "blocked": { "type": "boolean" },
+        "blockedReason": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["doctorId", "slug", "name", "degree", "experienceYears", "registrationNumber", "stateCouncil", "clinics", "availableDays", "timeSlots", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "DoctorPrivate": {
+      "title": "DoctorPrivate",
+      "description": "Private PII and verification certificate for a doctor. Visible only to that doctor and admin.",
+      "type": "object",
+      "properties": {
+        "doctorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "mobile": { "type": "string", "minLength": 6, "maxLength": 25 },
+        "homeAddress": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "certificateName": { "type": "string", "maxLength": 200 },
+        "certificateDataUrl": { "type": "string", "maxLength": 650000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["doctorId", "email", "mobile", "homeAddress", "createdAt", "updatedAt"]
+    },
+    "SlugRegistry": {
+      "title": "SlugRegistry",
+      "description": "Maps unique doctor URL slug to doctorId.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "doctorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "doctorId", "createdAt"]
+    },
+    "SlotLock": {
+      "title": "SlotLock",
+      "description": "PII-free atomic booking lock preventing double booking of a doctor's date and time slot.",
+      "type": "object",
+      "properties": {
+        "doctorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "slot": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["doctorId", "date", "slot", "active", "createdAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Patient teleconsultation booking and doctor queue record.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lockId": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "doctorSlug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "clinicName": { "type": "string", "maxLength": 160 },
+        "clinicAddress": { "type": "string", "maxLength": 300 },
+        "clinicPhone": { "type": "string", "maxLength": 40 },
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "patientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "patientEmail": { "type": "string", "maxLength": 200 },
+        "patientMobile": { "type": "string", "maxLength": 25 },
+        "patientAge": { "type": "number" },
+        "patientGender": { "type": "string", "enum": ["Female", "Male", "Other"] },
+        "symptoms": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "medicalHistory": { "type": "string", "maxLength": 1000 },
+        "consentGiven": { "type": "boolean" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "slot": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "status": { "type": "string", "enum": ["booked", "waiting", "in_consultation", "done", "cancelled"] },
+        "consultationLink": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appointmentId", "lockId", "doctorId", "doctorName", "doctorSlug", "patientId", "patientName", "patientAge", "patientGender", "symptoms", "consentGiven", "date", "slot", "status", "createdAt", "updatedAt"]
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "Consultation notes and prescription. Drafts are doctor/admin-only; approved prescriptions are readable by patient, doctor, and admin.",
+      "type": "object",
+      "properties": {
+        "prescriptionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appointmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "doctorDegree": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "doctorRegNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "doctorStateCouncil": { "type": "string", "maxLength": 120 },
+        "clinicName": { "type": "string", "maxLength": 160 },
+        "clinicAddress": { "type": "string", "maxLength": 300 },
+        "clinicPhone": { "type": "string", "maxLength": 40 },
+        "patientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "patientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "patientAge": { "type": "number" },
+        "patientGender": { "type": "string", "enum": ["Female", "Male", "Other"] },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 2500 },
+        "diagnosis": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "medicines": { "type": "array", "description": "Up to 20 medicine items with name, dose, timing, duration." },
+        "dietAdvice": { "type": "string", "maxLength": 1500 },
+        "lifestyleAdvice": { "type": "string", "maxLength": 1500 },
+        "aiDraftUsed": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "approved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["prescriptionId", "appointmentId", "doctorId", "doctorName", "doctorDegree", "doctorRegNumber", "patientId", "patientName", "patientAge", "patientGender", "date", "diagnosis", "medicines", "status", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed administrator UID allowlist.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": { "schema": { "$ref": "AdminRecord" }, "description": "Trusted admin allowlist (client writes denied)." },
+    "/users/{uid}": { "schema": { "$ref": "User" }, "description": "Private user account and role record." },
+    "/doctors/{doctorId}": { "schema": { "$ref": "DoctorPublic" }, "description": "Public doctor directory profile (only approved doctors listed publicly)." },
+    "/doctor_private/{doctorId}": { "schema": { "$ref": "DoctorPrivate" }, "description": "Doctor private contact, home address, and certificate (doctor and admin only)." },
+    "/slugs/{slug}": { "schema": { "$ref": "SlugRegistry" }, "description": "Unique doctor booking link slug registry." },
+    "/slot_locks/{lockId}": { "schema": { "$ref": "SlotLock" }, "description": "Atomic PII-free slot locks preventing double booking." },
+    "/appointments/{appointmentId}": { "schema": { "$ref": "Appointment" }, "description": "Patient appointments and doctor consultation queue." },
+    "/prescriptions/{prescriptionId}": { "schema": { "$ref": "Prescription" }, "description": "Consultation notes and prescriptions (drafts private to doctor/admin)." }
+  }
+}
