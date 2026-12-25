@@ -19,6 +19,7 @@ import {
   Link2,
   ShieldCheck,
   UserCheck,
+  IndianRupee,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getCopy } from '../lib/i18n';
@@ -41,6 +42,7 @@ export type AppRoute =
   | { view: 'admin_pending' }
   | { view: 'admin_all' }
   | { view: 'admin_patients' }
+  | { view: 'admin_payments' }
   | { view: 'privacy' }
   | { view: 'terms' };
 
@@ -83,8 +85,8 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
 
   const handleSignOut = async () => {
     setMenuOpen(false);
-    await logout();
     navigate({ view: 'home' });
+    await logout();
   };
 
   return (
@@ -225,6 +227,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
 
               {role === 'admin' && (
                 <>
+                  <DrawerItem icon={<IndianRupee className="w-4 h-4" />} label="Payments" onClick={() => go({ view: 'admin_payments' })} />
                   <DrawerItem icon={<UserCheck className="w-4 h-4" />} label="Pending doctors" onClick={() => go({ view: 'admin_pending' })} />
                   <DrawerItem icon={<ShieldCheck className="w-4 h-4" />} label="All doctors" onClick={() => go({ view: 'admin_all' })} />
                   <DrawerItem icon={<Users className="w-4 h-4" />} label="Patients" onClick={() => go({ view: 'admin_patients' })} />

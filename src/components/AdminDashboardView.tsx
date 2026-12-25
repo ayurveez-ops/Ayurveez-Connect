@@ -13,7 +13,10 @@ import {
   X,
   AlertTriangle,
   CalendarDays,
+  IndianRupee,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { auth } from '../lib/firebase';
 import {
   adminDeleteDoctorData,
   adminDeletePatientData,
@@ -22,6 +25,7 @@ import {
   adminSetUserBlocked,
   getDoctorPrivate,
   getPrescriptionByIdForAdmin,
+  listAllAppointmentsForAdmin,
   listAllDoctorsForAdmin,
   listAllPrescriptionsForAdmin,
   listAllUsersForAdmin,
@@ -30,12 +34,13 @@ import {
   listPatientApprovedPrescriptions,
   listPatientAppointments,
 } from '../lib/firestoreService';
-import type {
-  Appointment,
-  DoctorPrivate,
-  DoctorPublic,
-  Prescription,
-  UserProfile,
+import {
+  formatInr,
+  type Appointment,
+  type DoctorPrivate,
+  type DoctorPublic,
+  type Prescription,
+  type UserProfile,
 } from '../lib/types';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal';
 
@@ -44,6 +49,7 @@ export type AdminMode = 'pending' | 'all' | 'patients';
 interface AdminDashboardViewProps {
   mode: AdminMode;
   onSwitchMode: (mode: AdminMode) => void;
+  onOpenPayments?: () => void;
 }
 
 interface DeleteTarget {
@@ -56,10 +62,17 @@ interface DeleteTarget {
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   mode,
   onSwitchMode,
+  onOpenPayments,
 }) => {
+  const { user, profile, authReady } = useAuth();
+  const isAuthorizedAdmin = Boolean(
+    authReady && user && profile?.role === 'admin' && auth.currentUser?.uid === user.uid
+  );
+
   const [doctors, setDoctors] = useState<DoctorPublic[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupNotFound, setLookupNotFound] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -87,28 +100,55 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [printRx, setPrintRx] = useState<Prescription | null>(null);
 
-  const loadAll = async () => {
+  const loadAll = async (isActive?: () => boolean) => {
+    if (!auth.currentUser || !isAuthorizedAdmin) {
+      if (!isActive || isActive()) {
+        setLoading(false);
+        setDoctors([]);
+        setUsers([]);
+        setPrescriptions([]);
+        setAppointments([]);
+      }
+      return;
+    }
     setLoading(true);
     try {
-      const [docList, userList, rxList] = await Promise.all([
+      const [docList, userList, rxList, aptList] = await Promise.all([
         listAllDoctorsForAdmin(),
         listAllUsersForAdmin(),
         listAllPrescriptionsForAdmin().catch(() => []),
+        listAllAppointmentsForAdmin().catch(() => []),
       ]);
+      if (isActive && !isActive()) return;
       setDoctors(docList);
       setUsers(userList);
       setPrescriptions(rxList);
+      setAppointments(aptList);
       setError(null);
     } catch {
-      setError('Could not load database records. Ensure you are signed in with ayurveez@gmail.com.');
+      if (!isActive || isActive()) {
+        setError('Could not load database records. Ensure you are signed in with ayurveez@gmail.com.');
+      }
     } finally {
-      setLoading(false);
+      if (!isActive || isActive()) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    void loadAll();
-  }, []);
+    let active = true;
+    if (!isAuthorizedAdmin) {
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+    void loadAll(() => active);
+    return () => {
+      active = false;
+    };
+  }, [isAuthorizedAdmin, user?.uid]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -158,6 +198,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     rx.doctorRegNumber.toLowerCase().includes(q) ||
     rx.diagnosis.toLowerCase().includes(q);
 
+  const matchesPayment = (a: Appointment) => {
+    if (!q) return true;
+    const id = (a.bookingId || a.appointmentId || '').toLowerCase();
+    const amt = a.totalPayable !== undefined ? a.totalPayable.toFixed(2) : '';
+    const fee = a.consultationFee !== undefined ? String(a.consultationFee) : '';
+    return (
+      id.includes(q) ||
+      a.patientName.toLowerCase().includes(q) ||
+      (a.patientEmail || '').toLowerCase().includes(q) ||
+      (a.whatsappNumber || a.patientMobile || '').toLowerCase().includes(q) ||
+      a.patientId.toLowerCase().includes(q) ||
+      a.doctorName.toLowerCase().includes(q) ||
+      amt.includes(q) ||
+      fee.includes(q) ||
+      (a.paymentStatus || '').toLowerCase().includes(q) ||
+      (a.payoutStatus || '').toLowerCase().includes(q) ||
+      (a.payoutReference || '').toLowerCase().includes(q) ||
+      a.date.toLowerCase().includes(q)
+    );
+  };
+
   const visibleDoctors = (
     mode === 'pending'
       ? doctors.filter((d) => d.approvalStatus === 'pending')
@@ -168,6 +229,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const matchingAllDoctors = q ? doctors.filter(matchesDoctor) : [];
   const matchingAllPatients = q ? patients.filter(matchesPatient) : [];
   const matchingPrescriptions = q ? prescriptions.filter(matchesPrescription) : [];
+  const matchingPayments = q ? appointments.filter(matchesPayment) : [];
 
   const handleExactRxLookup = async () => {
     if (!rawQuery) return;
@@ -418,7 +480,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   void handleExactRxLookup();
                 }
               }}
-              placeholder="Search Rx ID (rx_...), patient UID or name, or doctor name / reg #..."
+              placeholder="Search booking ID (AVZ-...), payment amount, Rx ID, patient, or doctor..."
               className="w-full pl-10 pr-10 py-3 rounded-xl bg-white border border-[#E4D9BE] text-sm text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/50 focus:border-[#0D3B2E]"
             />
             {queryText && (
@@ -447,7 +509,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           )}
         </div>
         <p className="text-[11px] text-[#4A645B]">
-          Searches across all prescriptions (Rx ID), patients (UID, name, email, mobile), and doctors (name, registration number, council, slug).
+          Searches across all payments &amp; bookings (booking ID, amount, status, payout ref), prescriptions (Rx ID), patients (UID, name, email, WhatsApp), and doctors (name, reg #, council, slug).
         </p>
         {lookupNotFound && (
           <p className="text-xs text-rose-700 font-medium">
@@ -476,6 +538,80 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       ) : q ? (
         <div className="space-y-6">
+          {/* Payments & Bookings Results */}
+          <section className="space-y-3">
+            <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-[#9E7420]">
+              Payments &amp; Bookings ({matchingPayments.length})
+            </h2>
+            {matchingPayments.length === 0 ? (
+              <p className="text-xs text-[#4A645B] p-4 rounded-xl bg-[#FDFBF6] border border-[#E4D9BE]">
+                No payments or bookings match &ldquo;{rawQuery}&rdquo;.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {matchingPayments.map((apt) => {
+                  const payState =
+                    apt.paymentStatus === 'verified'
+                      ? 'verified'
+                      : apt.paymentStatus === 'rejected'
+                        ? 'rejected'
+                        : 'pending';
+                  return (
+                    <article
+                      key={apt.appointmentId}
+                      className="p-4 sm:p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-[#0D3B2E] bg-[#F2EBD9] px-2 py-0.5 rounded-md">
+                            {apt.bookingId || apt.appointmentId}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider ${
+                              payState === 'verified'
+                                ? 'text-[#1B6650] bg-[#E3EFEA] border-[#1B6650]/30'
+                                : payState === 'rejected'
+                                  ? 'text-rose-800 bg-rose-50 border-rose-200'
+                                  : 'text-[#9E7420] bg-[#FDF4DF] border-[#C49A3B]/40'
+                            }`}
+                          >
+                            {payState}
+                          </span>
+                          <span className="font-mono text-xs font-bold text-[#0D3B2E] tabular-nums">
+                            {formatInr(apt.totalPayable ?? apt.consultationFee ?? 0)}
+                          </span>
+                        </div>
+                        <div className="text-sm font-semibold text-[#0D3B2E]">
+                          {apt.patientName} → {apt.doctorName}
+                        </div>
+                        <div className="text-xs text-[#4A645B] tabular-nums">
+                          {apt.date} · {apt.slot}
+                          {apt.patientEmail ? ` · ${apt.patientEmail}` : ''}
+                          {apt.whatsappNumber ? ` · +91 ${apt.whatsappNumber}` : ''}
+                        </div>
+                        {apt.payoutReference && (
+                          <div className="font-mono text-[11px] text-[#5A736A]">
+                            Payout ref: {apt.payoutReference} ({apt.payoutStatus || 'unpaid'})
+                          </div>
+                        )}
+                      </div>
+                      {onOpenPayments && (
+                        <button
+                          type="button"
+                          onClick={onOpenPayments}
+                          className="self-start sm:self-center inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer shrink-0"
+                        >
+                          <IndianRupee className="w-3.5 h-3.5 text-[#D8B45F]" />
+                          <span>Manage Payment</span>
+                        </button>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
           {/* Prescriptions Results */}
           <section className="space-y-3">
             <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-[#9E7420]">

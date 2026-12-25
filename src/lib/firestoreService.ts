@@ -9,15 +9,19 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
+  AMOUNT_LOCK_HOURS,
+  AYURVEEZ_PAYMENT_DETAILS,
   buildLockId,
   slugifyDoctorName,
   type AiSuggestionDraft,
+  type AmountLock,
   type Appointment,
   type AppointmentStatus,
   type ApprovalStatus,
@@ -25,6 +29,9 @@ import {
   type DoctorPrivate,
   type DoctorPublic,
   type MedicineItem,
+  type PaymentQuote,
+  type PayoutStatus,
+  type PlatformSettings,
   type Prescription,
   type UserProfile,
 } from './types';
@@ -73,6 +80,9 @@ export async function listApprovedDoctors(): Promise<DoctorPublic[]> {
 }
 
 export async function listAllDoctorsForAdmin(): Promise<DoctorPublic[]> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
   const path = 'doctors';
   try {
     const q = query(collection(db, path), limit(100));
@@ -290,6 +300,9 @@ export async function adminSetDoctorApproval(
 // Admin: User/Patient Database, Lock Access & Delete Data
 // -----------------------------------------------------------------------------
 export async function listAllUsersForAdmin(): Promise<UserProfile[]> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
   const path = 'users';
   try {
     const q = query(collection(db, path), limit(200));
@@ -301,6 +314,9 @@ export async function listAllUsersForAdmin(): Promise<UserProfile[]> {
 }
 
 export async function listAllPrescriptionsForAdmin(): Promise<Prescription[]> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
   const path = 'prescriptions';
   try {
     const q = query(collection(db, path), limit(200));
@@ -457,75 +473,616 @@ export async function getBookedSlotsForDate(doctorId: string, date: string): Pro
   }
 }
 
+// -----------------------------------------------------------------------------
+// Platform Fee Settings & 48-Hour Unique-Paise Locks
+// -----------------------------------------------------------------------------
+export async function getPlatformSettings(): Promise<PlatformSettings> {
+  const defaults: PlatformSettings = {
+    platformFeePct: AYURVEEZ_PAYMENT_DETAILS.defaultPlatformFeePct,
+    upiId: AYURVEEZ_PAYMENT_DETAILS.upiId,
+    accountName: AYURVEEZ_PAYMENT_DETAILS.accountName,
+    bankName: AYURVEEZ_PAYMENT_DETAILS.bankName,
+    accountNumber: AYURVEEZ_PAYMENT_DETAILS.accountNumber,
+    ifscCode: AYURVEEZ_PAYMENT_DETAILS.ifscCode,
+  };
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'platform'));
+    if (!snap.exists()) return defaults;
+    const data = snap.data() as Partial<PlatformSettings>;
+    return {
+      ...defaults,
+      ...data,
+      platformFeePct:
+        typeof data.platformFeePct === 'number' && Number.isFinite(data.platformFeePct)
+          ? data.platformFeePct
+          : defaults.platformFeePct,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export async function adminUpdatePlatformFeePct(
+  platformFeePct: number,
+  adminEmail: string
+): Promise<void> {
+  const pct = Math.max(0, Math.min(50, Math.round(Number(platformFeePct) * 100) / 100));
+  const path = 'settings/platform';
+  try {
+    await setDoc(doc(db, 'settings', 'platform'), {
+      platformFeePct: pct,
+      upiId: AYURVEEZ_PAYMENT_DETAILS.upiId,
+      accountName: AYURVEEZ_PAYMENT_DETAILS.accountName,
+      bankName: AYURVEEZ_PAYMENT_DETAILS.bankName,
+      accountNumber: AYURVEEZ_PAYMENT_DETAILS.accountNumber,
+      ifscCode: AYURVEEZ_PAYMENT_DETAILS.ifscCode,
+      updatedBy: adminEmail.trim().slice(0, 200),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function getActiveLockedPaiseForBase(roundedRupees: number): Promise<number[]> {
+  try {
+    const q = query(
+      collection(db, 'amount_locks'),
+      where('roundedRupees', '==', roundedRupees),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    const nowMs = Date.now();
+    const used: number[] = [];
+    snap.docs.forEach((d) => {
+      const data = d.data() as AmountLock;
+      const exp = data.expiresAt as { toMillis?: () => number } | undefined;
+      const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
+      if (expMs > nowMs && Number.isInteger(data.paise) && data.paise >= 1 && data.paise <= 99) {
+        used.push(data.paise);
+      }
+    });
+    return used;
+  } catch {
+    return [];
+  }
+}
+
+export async function requestServerPaymentQuote(input: {
+  doctorId: string;
+  consultationFeeEstimate?: number;
+  date: string;
+  slot: string;
+}): Promise<PaymentQuote> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in before continuing to payment.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const settings = await getPlatformSettings();
+  const estFee = Number(input.consultationFeeEstimate ?? 0);
+  const estBase =
+    estFee > 0
+      ? Math.ceil((Math.round(estFee * 100) + Math.round((estFee * 100 * settings.platformFeePct) / 100)) / 100)
+      : 0;
+  const excludePaise = estBase >= 0 ? await getActiveLockedPaiseForBase(estBase) : [];
+
+  const res = await fetch('/api/payment-quote', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      doctorId: input.doctorId,
+      date: input.date,
+      slot: input.slot,
+      excludePaise,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<PaymentQuote> & { error?: string };
+  if (!res.ok || !data.bookingId || !data.quoteToken) {
+    throw new Error(data.error || 'Could not calculate payment amount from server.');
+  }
+  return data as PaymentQuote;
+}
+
+export async function verifyServerPaymentQuote(quoteToken: string): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return false;
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/verify-payment-quote', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ quoteToken }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { valid?: boolean };
+  return Boolean(res.ok && data.valid);
+}
+
+// -----------------------------------------------------------------------------
+// YouPI-PG Gateway Client Helpers (server-proxied; no keys in browser)
+// -----------------------------------------------------------------------------
+export interface YoupiGatewayStatus {
+  configured: boolean;
+  webhookConfigured: boolean;
+  gatewayHost: string;
+}
+
+export interface YoupiPaymentSession {
+  configured: boolean;
+  bookingId: string;
+  sessionId: string;
+  checkoutUrl: string;
+  amountPaise: number;
+  status: string;
+}
+
+export async function getYoupiGatewayStatus(): Promise<YoupiGatewayStatus> {
+  try {
+    const res = await fetch('/api/youpi/status');
+    if (!res.ok) {
+      return { configured: false, webhookConfigured: false, gatewayHost: '' };
+    }
+    const data = (await res.json()) as Partial<YoupiGatewayStatus>;
+    return {
+      configured: Boolean(data.configured),
+      webhookConfigured: Boolean(data.webhookConfigured),
+      gatewayHost: typeof data.gatewayHost === 'string' ? data.gatewayHost : '',
+    };
+  } catch {
+    return { configured: false, webhookConfigured: false, gatewayHost: '' };
+  }
+}
+
+export async function createYoupiPaymentSession(input: {
+  quoteToken: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+}): Promise<YoupiPaymentSession> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in before starting YouPI checkout.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/youpi/create-payment', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<YoupiPaymentSession> & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not start YouPI-PG payment session.');
+  }
+  return {
+    configured: Boolean(data.configured),
+    bookingId: String(data.bookingId || ''),
+    sessionId: String(data.sessionId || ''),
+    checkoutUrl: String(data.checkoutUrl || ''),
+    amountPaise: Number(data.amountPaise || 0),
+    status: String(data.status || 'PENDING'),
+  };
+}
+
+export async function getYoupiPaymentStatus(
+  bookingId: string
+): Promise<{ found: boolean; status: string; utr?: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return { found: false, status: 'UNKNOWN' };
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch(`/api/youpi/payment/${encodeURIComponent(bookingId)}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return { found: false, status: 'UNKNOWN' };
+    const data = (await res.json()) as { found?: boolean; status?: string; utr?: string };
+    return {
+      found: Boolean(data.found),
+      status: String(data.status || 'UNKNOWN'),
+      utr: data.utr,
+    };
+  } catch {
+    return { found: false, status: 'UNKNOWN' };
+  }
+}
+
 export interface BookAppointmentInput {
   doctor: DoctorPublic;
-  clinic: ClinicInfo;
+  clinic: ClinicInfo | null;
+  consultationMode: 'online' | 'clinic';
   patientId: string;
   patientName: string;
   patientEmail: string;
   patientMobile: string;
+  whatsappNumber: string;
+  messageConsent: boolean;
   patientAge: number;
+  patientHeightCm?: number;
+  patientWeightKg?: number;
+  patientBmi?: number;
   patientGender: 'Female' | 'Male' | 'Other';
   symptoms: string;
   medicalHistory: string;
   date: string;
   slot: string;
   consentGiven: boolean;
+  paymentQuote: PaymentQuote;
 }
 
 export async function bookAppointmentAtomic(input: BookAppointmentInput): Promise<Appointment> {
-  const appointmentId = makeId('apt');
+  const quote = input.paymentQuote;
+  const bookingId = quote.bookingId;
+  const appointmentId = bookingId;
   const lockId = buildLockId(input.doctor.doctorId, input.date, input.slot);
+  const amountLockId = quote.amountLockId || `${quote.roundedBaseRupees}_${quote.uniquePaise}`;
   const lockRef = doc(db, 'slot_locks', lockId);
+  const amountLockRef = doc(db, 'amount_locks', amountLockId);
   const aptRef = doc(db, 'appointments', appointmentId);
+  const cleanWhatsapp = input.whatsappNumber.replace(/\D/g, '').slice(-10);
+
+  if (cleanWhatsapp.length !== 10) {
+    throw new Error('Please enter a valid 10-digit WhatsApp number.');
+  }
+  if (!input.messageConsent) {
+    throw new Error('Please agree to receive booking updates on email and WhatsApp.');
+  }
 
   try {
     return await runTransaction(db, async (tx) => {
-      const existingLock = await tx.get(lockRef);
+      const [existingLock, existingAmountLock] = await Promise.all([
+        tx.get(lockRef),
+        tx.get(amountLockRef),
+      ]);
       if (existingLock.exists()) {
         throw new Error('This slot has just been booked. Please pick another time.');
       }
+      if (existingAmountLock.exists()) {
+        const amtData = existingAmountLock.data() as AmountLock;
+        const exp = amtData.expiresAt as { toMillis?: () => number } | undefined;
+        const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
+        if (expMs > Date.now()) {
+          throw new Error(
+            'Another booking just claimed this exact paise amount. Please go back and continue to payment again to get a new amount.'
+          );
+        }
+      }
 
       const now = serverTimestamp();
+      const serverExpMs = Number(quote.expiresAtMs);
+      const targetExpMs =
+        Number.isFinite(serverExpMs) && serverExpMs > 0
+          ? serverExpMs
+          : Date.now() + AMOUNT_LOCK_HOURS * 60 * 60 * 1000;
+      const expiresAt = Timestamp.fromMillis(targetExpMs);
+
+      const safeRoundedRupees = Math.max(0, Math.min(100000, Math.round(Number(quote.roundedBaseRupees) || 0)));
+      const safeUniquePaise = Math.max(1, Math.min(99, Math.round(Number(quote.uniquePaise) || 1)));
+      const safeAmountPaise = Math.max(1, Math.min(10000099, Math.round(Number(quote.amountPaise) || safeRoundedRupees * 100 + safeUniquePaise)));
+      const safeConsultationFee = Math.max(0, Math.min(50000, Number(quote.consultationFee) || 0));
+      const safePlatformFeePct = Math.max(0, Math.min(50, Number(quote.platformFeePct) || 0));
+      const safePlatformFee = Math.max(0, Math.min(25000, Number(quote.platformFee) || 0));
+      const safeRoundUpDiff = Math.max(0, Math.min(1, Number(quote.roundUpDiff) || 0));
+      const safeMatchingAmount = Math.max(0, Math.min(2, Number(quote.matchingAmount) || safeUniquePaise / 100));
+      const safeTotalPayable = Math.max(0, Math.min(100000, Number(quote.totalPayable) || safeAmountPaise / 100));
+
       tx.set(lockRef, {
         doctorId: input.doctor.doctorId,
         date: input.date,
-        slot: input.slot,
+        slot: input.slot.trim().slice(0, 30),
         active: true,
         createdAt: now,
       });
 
-      const record = {
+      tx.set(amountLockRef, {
+        roundedRupees: safeRoundedRupees,
+        paise: safeUniquePaise,
+        amountPaise: safeAmountPaise,
+        bookingId,
+        expiresAt,
+        createdAt: now,
+      });
+
+      const isClinic = input.consultationMode === 'clinic' && input.clinic;
+      const record: Record<string, unknown> = {
         appointmentId,
+        bookingId,
         lockId,
+        amountLockId: amountLockId.slice(0, 64),
         doctorId: input.doctor.doctorId,
-        doctorName: input.doctor.name,
+        doctorName: input.doctor.name.trim().slice(0, 120),
         doctorSlug: input.doctor.slug,
-        clinicName: input.clinic.name.slice(0, 160),
-        clinicAddress: input.clinic.address.slice(0, 300),
-        clinicPhone: (input.clinic.phone || '').trim().slice(0, 40),
+        consultationMode: input.consultationMode,
+        clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
+        clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
+        clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
         patientId: input.patientId,
         patientName: input.patientName.trim().slice(0, 120),
-        patientEmail: input.patientEmail.trim().slice(0, 200),
-        patientMobile: input.patientMobile.trim().slice(0, 25),
+        patientEmail: input.patientEmail.trim().toLowerCase().slice(0, 200),
+        patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
+        whatsappNumber: cleanWhatsapp,
+        messageConsent: true,
         patientAge: Math.max(0, Math.min(120, Math.round(input.patientAge))),
         patientGender: input.patientGender,
         symptoms: input.symptoms.trim().slice(0, 1000),
         medicalHistory: input.medicalHistory.trim().slice(0, 1000),
         consentGiven: true,
         date: input.date,
-        slot: input.slot,
-        status: 'booked' as AppointmentStatus,
+        slot: input.slot.trim().slice(0, 30),
+        status: 'payment_pending' as AppointmentStatus,
         consultationLink: '',
+        paymentStatus: 'pending',
+        consultationFee: safeConsultationFee,
+        platformFeePct: safePlatformFeePct,
+        platformFee: safePlatformFee,
+        roundUpDiff: safeRoundUpDiff,
+        uniquePaise: safeUniquePaise,
+        matchingAmount: safeMatchingAmount,
+        totalPayable: safeTotalPayable,
+        amountPaise: safeAmountPaise,
+        paymentSubmittedAt: now,
+        verificationEmailStatus: 'not_sent',
+        rejectionEmailStatus: 'not_sent',
+        payoutStatus: 'unpaid',
+        payoutAmount: safeConsultationFee,
+        payoutReference: '',
+        payoutDate: '',
         createdAt: now,
         updatedAt: now,
       };
+      if (input.patientHeightCm !== undefined && Number.isFinite(input.patientHeightCm) && input.patientHeightCm > 0) {
+        record.patientHeightCm = Math.max(0, Math.min(300, Math.round(input.patientHeightCm * 10) / 10));
+      }
+      if (input.patientWeightKg !== undefined && Number.isFinite(input.patientWeightKg) && input.patientWeightKg > 0) {
+        record.patientWeightKg = Math.max(0, Math.min(400, Math.round(input.patientWeightKg * 10) / 10));
+      }
+      if (input.patientBmi !== undefined && Number.isFinite(input.patientBmi) && input.patientBmi > 0) {
+        record.patientBmi = Math.max(0, Math.min(150, Math.round(input.patientBmi * 10) / 10));
+      }
       tx.set(aptRef, record);
-      return record as Appointment;
+      return record as unknown as Appointment;
     });
   } catch (err) {
-    if (err instanceof Error && err.message.includes('just been booked')) throw err;
+    if (
+      err instanceof Error &&
+      (err.message.includes('just been booked') || err.message.includes('exact paise amount'))
+    ) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `appointments/${appointmentId}`);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Admin Payments Console: List, Verify, Reject, Resend Email & Doctor Payouts
+// -----------------------------------------------------------------------------
+export async function listAllAppointmentsForAdmin(): Promise<Appointment[]> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const path = 'appointments';
+  try {
+    const q = query(collection(db, path), limit(250));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as Appointment)
+      .sort((a, b) => {
+        const getMs = (x: Appointment) => {
+          const raw = (x.paymentSubmittedAt || x.createdAt) as
+            | { toMillis?: () => number; seconds?: number }
+            | undefined;
+          if (raw && typeof raw.toMillis === 'function') return raw.toMillis();
+          if (raw && typeof raw.seconds === 'number') return raw.seconds * 1000;
+          return 0;
+        };
+        return getMs(b) - getMs(a);
+      });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+async function sendAdminPaymentEmail(
+  type: 'verified' | 'rejected',
+  apt: Appointment,
+  meetingLink = '',
+  rejectionReason = ''
+): Promise<{ sent: boolean; configured: boolean; message: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return { sent: false, configured: true, message: 'Admin session expired. Please sign in again.' };
+  }
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/admin/send-payment-email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        type,
+        patientEmail: apt.patientEmail || '',
+        patientName: apt.patientName,
+        bookingId: apt.bookingId || apt.appointmentId,
+        doctorName: apt.doctorName,
+        date: apt.date,
+        slot: apt.slot,
+        consultationMode: apt.consultationMode || 'online',
+        clinicName: apt.clinicName || '',
+        clinicAddress: apt.clinicAddress || '',
+        meetingLink,
+        totalPayable: apt.totalPayable,
+        rejectionReason,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      sent?: boolean;
+      configured?: boolean;
+      message?: string;
+    };
+    return {
+      sent: Boolean(res.ok && data.sent),
+      configured: data.configured !== false,
+      message: data.message || (res.ok ? 'Email processed.' : 'Email failed to send.'),
+    };
+  } catch {
+    return {
+      sent: false,
+      configured: true,
+      message: 'Network error while sending email.',
+    };
+  }
+}
+
+export async function adminVerifyAppointmentPayment(
+  apt: Appointment,
+  meetingLink: string
+): Promise<{
+  updated: Appointment;
+  emailResult: { sent: boolean; configured: boolean; message: string };
+}> {
+  const path = `appointments/${apt.appointmentId}`;
+  const cleanLink = meetingLink.trim().slice(0, 400);
+  const payoutAmount = Number(apt.consultationFee ?? 0);
+  try {
+    await updateDoc(doc(db, 'appointments', apt.appointmentId), {
+      status: 'confirmed',
+      paymentStatus: 'verified',
+      consultationLink: cleanLink,
+      paymentVerifiedAt: serverTimestamp(),
+      payoutAmount,
+      payoutStatus: apt.payoutStatus || 'unpaid',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+
+  const nextApt: Appointment = {
+    ...apt,
+    status: 'confirmed',
+    paymentStatus: 'verified',
+    consultationLink: cleanLink,
+    payoutAmount,
+    payoutStatus: apt.payoutStatus || 'unpaid',
+  };
+  const emailResult = await sendAdminPaymentEmail('verified', nextApt, cleanLink);
+  await updateDoc(doc(db, 'appointments', apt.appointmentId), {
+    verificationEmailStatus: emailResult.sent ? 'sent' : 'failed',
+    verificationEmailError: emailResult.sent ? '' : emailResult.message.slice(0, 400),
+    updatedAt: serverTimestamp(),
+  }).catch(() => undefined);
+
+  return {
+    updated: {
+      ...nextApt,
+      verificationEmailStatus: emailResult.sent ? 'sent' : 'failed',
+      verificationEmailError: emailResult.sent ? '' : emailResult.message,
+    },
+    emailResult,
+  };
+}
+
+export async function adminRejectAppointmentPayment(
+  apt: Appointment,
+  reason = ''
+): Promise<{
+  updated: Appointment;
+  emailResult: { sent: boolean; configured: boolean; message: string };
+}> {
+  const path = `appointments/${apt.appointmentId}`;
+  const cleanReason = reason.trim().slice(0, 400);
+  try {
+    await updateDoc(doc(db, 'appointments', apt.appointmentId), {
+      status: 'cancelled',
+      paymentStatus: 'rejected',
+      paymentRejectedAt: serverTimestamp(),
+      paymentRejectionReason: cleanReason,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+
+  const nextApt: Appointment = {
+    ...apt,
+    status: 'cancelled',
+    paymentStatus: 'rejected',
+    paymentRejectionReason: cleanReason,
+  };
+  const emailResult = await sendAdminPaymentEmail('rejected', nextApt, '', cleanReason);
+  await updateDoc(doc(db, 'appointments', apt.appointmentId), {
+    rejectionEmailStatus: emailResult.sent ? 'sent' : 'failed',
+    rejectionEmailError: emailResult.sent ? '' : emailResult.message.slice(0, 400),
+    updatedAt: serverTimestamp(),
+  }).catch(() => undefined);
+
+  return {
+    updated: {
+      ...nextApt,
+      rejectionEmailStatus: emailResult.sent ? 'sent' : 'failed',
+      rejectionEmailError: emailResult.sent ? '' : emailResult.message,
+    },
+    emailResult,
+  };
+}
+
+export async function adminResendPaymentEmail(
+  apt: Appointment,
+  type: 'verified' | 'rejected'
+): Promise<{ sent: boolean; configured: boolean; message: string }> {
+  const emailResult = await sendAdminPaymentEmail(
+    type,
+    apt,
+    apt.consultationLink || '',
+    apt.paymentRejectionReason || ''
+  );
+  await updateDoc(doc(db, 'appointments', apt.appointmentId), {
+    ...(type === 'verified'
+      ? {
+          verificationEmailStatus: emailResult.sent ? 'sent' : 'failed',
+          verificationEmailError: emailResult.sent ? '' : emailResult.message.slice(0, 400),
+        }
+      : {
+          rejectionEmailStatus: emailResult.sent ? 'sent' : 'failed',
+          rejectionEmailError: emailResult.sent ? '' : emailResult.message.slice(0, 400),
+        }),
+    updatedAt: serverTimestamp(),
+  }).catch(() => undefined);
+  return emailResult;
+}
+
+export async function adminUpdateDoctorPayout(
+  appointmentId: string,
+  updates: {
+    payoutStatus: PayoutStatus;
+    payoutAmount?: number;
+    payoutReference: string;
+    payoutDate: string;
+  }
+): Promise<void> {
+  const path = `appointments/${appointmentId}`;
+  try {
+    await updateDoc(doc(db, 'appointments', appointmentId), {
+      payoutStatus: updates.payoutStatus,
+      ...(updates.payoutAmount !== undefined
+        ? { payoutAmount: Math.max(0, Math.min(50000, Number(updates.payoutAmount) || 0)) }
+        : {}),
+      payoutReference: updates.payoutReference.trim().slice(0, 120),
+      payoutDate: updates.payoutDate.trim().slice(0, 20),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

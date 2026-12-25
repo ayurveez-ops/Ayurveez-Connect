@@ -3,7 +3,7 @@ import { Download, Image as ImageIcon, X, Leaf, AlertTriangle, Loader2, Phone, M
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { getDoctorPublicById } from '../lib/firestoreService';
-import type { Prescription } from '../lib/types';
+import { stripSampleDraftLabel, type Prescription } from '../lib/types';
 
 interface PrescriptionPrintModalProps {
   prescription: Prescription;
@@ -339,7 +339,7 @@ export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
                 Diagnosis (Nidana)
               </h3>
               <p className="text-base font-semibold text-[#0D3B2E] mt-1">
-                {prescription.diagnosis || '—'}
+                {stripSampleDraftLabel(prescription.diagnosis) || '—'}
               </p>
             </div>
 

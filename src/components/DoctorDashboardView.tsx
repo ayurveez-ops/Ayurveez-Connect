@@ -10,6 +10,7 @@ import {
   Trash2,
   Save,
   Stethoscope,
+  Lock,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -21,8 +22,10 @@ import {
 import {
   ALL_DAYS,
   DEFAULT_SLOTS,
-  formatStatusLabel,
+  formatInr,
+  getDoctorFacingStatusLabel,
   getTodayIso,
+  isAppointmentConfirmed,
   type Appointment,
   type AppointmentStatus,
   type ClinicInfo,
@@ -314,11 +317,14 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
       {/* Queue List */}
       {(tab === 'dashboard' || tab === 'queue') && (
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
             <h2 className="font-display text-2xl font-semibold text-[#0D3B2E] inline-flex items-center gap-2">
               <Users className="w-5 h-5 text-[#9E7420]" />
               {tab === 'queue' ? `Queue for ${today}` : 'Upcoming & recent queue'}
             </h2>
+            <p className="text-[11px] text-[#5A736A]">
+              View only · Payment verification is managed by Ayurveez admin
+            </p>
           </div>
 
           {loading ? (
@@ -329,86 +335,137 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {queueToShow.map((apt) => (
-                <article
-                  key={apt.appointmentId}
-                  className="p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-4"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-semibold text-[#0D3B2E]">
-                          {apt.patientName}
-                        </h3>
-                        <span className="text-xs text-[#4A645B] tabular-nums">
-                          {apt.patientAge}y · {apt.patientGender}
-                        </span>
+              {queueToShow.map((apt) => {
+                const confirmed = isAppointmentConfirmed(apt);
+                const statusBadge = getDoctorFacingStatusLabel(apt);
+                return (
+                  <article
+                    key={apt.appointmentId}
+                    className={`p-5 rounded-2xl border space-y-4 ${
+                      confirmed
+                        ? 'bg-[#FDFBF6] border-[#E4D9BE]'
+                        : 'bg-[#FDFBF6]/80 border-[#C49A3B]/40'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-base font-semibold text-[#0D3B2E]">
+                            {apt.patientName}
+                          </h3>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider ${
+                              confirmed
+                                ? 'bg-[#E3EFEA] text-[#1B6650] border-[#1B6650]/30'
+                                : 'bg-[#FDF4DF] text-[#9E7420] border-[#C49A3B]/40'
+                            }`}
+                          >
+                            {statusBadge}
+                          </span>
+                          <span className="text-xs text-[#4A645B] tabular-nums">
+                            {apt.patientAge}y · {apt.patientGender}
+                          </span>
+                        </div>
+                        <div className="text-xs font-medium text-[#1B6650] tabular-nums">
+                          {apt.bookingId ? (
+                            <span className="font-mono text-[#0D3B2E] mr-1.5">{apt.bookingId} ·</span>
+                          ) : null}
+                          {apt.date} · {apt.slot} ·{' '}
+                          {apt.consultationMode === 'clinic' ? 'Clinic visit' : 'Online'}
+                          {apt.consultationFee !== undefined && apt.consultationFee > 0
+                            ? ` · Fee: ${formatInr(apt.consultationFee)}`
+                            : ''}
+                        </div>
+                        {(apt.patientBmi || apt.patientWeightKg || apt.patientHeightCm) && (
+                          <p className="text-[11px] text-[#5A736A] tabular-nums">
+                            {apt.patientWeightKg ? `${apt.patientWeightKg} kg` : ''}
+                            {apt.patientWeightKg && apt.patientHeightCm ? ' / ' : ''}
+                            {apt.patientHeightCm ? `${apt.patientHeightCm} cm` : ''}
+                            {apt.patientBmi ? ` · BMI ${apt.patientBmi}` : ''}
+                          </p>
+                        )}
+                        <p className="text-xs text-[#4A645B]">{apt.symptoms}</p>
                       </div>
-                      <div className="text-xs font-medium text-[#1B6650] tabular-nums">
-                        {apt.date} · {apt.slot} · {formatStatusLabel(apt.status)}
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {confirmed ? (
+                          <>
+                            <select
+                              value={apt.status === 'booked' ? 'confirmed' : apt.status}
+                              disabled={savingId === apt.appointmentId || apt.status === 'done'}
+                              onChange={(e) =>
+                                void handleStatusChange(
+                                  apt.appointmentId,
+                                  e.target.value as AppointmentStatus
+                                )
+                              }
+                              className="px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E] cursor-pointer"
+                            >
+                              <option value="confirmed">Confirmed</option>
+                              <option value="waiting">Waiting</option>
+                              <option value="in_consultation">In consultation</option>
+                              <option value="done">Done</option>
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenConsultation(
+                                  apt,
+                                  appointments.filter((a) => a.patientId === apt.patientId)
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
+                            >
+                              <Stethoscope className="w-3.5 h-3.5 text-[#D8B45F]" />
+                              <span>Consult / Rx</span>
+                            </button>
+                          </>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F2EBD9] border border-[#E4D9BE] text-xs font-semibold text-[#7A570F] cursor-not-allowed">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Locked until confirmed</span>
+                          </div>
+                        )}
                       </div>
-                      <p className="text-xs text-[#4A645B]">{apt.symptoms}</p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <select
-                        value={apt.status}
-                        disabled={savingId === apt.appointmentId || apt.status === 'done'}
-                        onChange={(e) =>
-                          void handleStatusChange(apt.appointmentId, e.target.value as AppointmentStatus)
-                        }
-                        className="px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E] cursor-pointer"
-                      >
-                        <option value="booked">Booked</option>
-                        <option value="waiting">Waiting</option>
-                        <option value="in_consultation">In consultation</option>
-                        <option value="done">Done</option>
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenConsultation(
-                            apt,
-                            appointments.filter((a) => a.patientId === apt.patientId)
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
-                      >
-                        <Stethoscope className="w-3.5 h-3.5 text-[#D8B45F]" />
-                        <span>Consult</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Consultation video / phone link field */}
-                  <div className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[#E4D9BE]">
-                    <div className="relative flex-1">
-                      <Video className="w-4 h-4 text-[#9E7420] absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={linkInputs[apt.appointmentId] || ''}
-                        onChange={(e) =>
-                          setLinkInputs((prev) => ({
-                            ...prev,
-                            [apt.appointmentId]: e.target.value,
-                          }))
-                        }
-                        placeholder="Add video call link (Meet/Zoom) or phone number..."
-                        className="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs text-[#102A22]"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={savingId === apt.appointmentId}
-                      onClick={() => void handleSaveLink(apt.appointmentId)}
-                      className="px-4 py-2 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] text-xs font-semibold cursor-pointer hover:bg-[#0D3B2E]/5 shrink-0"
-                    >
-                      Save link
-                    </button>
-                  </div>
-                </article>
-              ))}
+                    {/* Consultation link field — ONLY available after booking is confirmed */}
+                    {confirmed ? (
+                      <div className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[#E4D9BE]">
+                        <div className="relative flex-1">
+                          <Video className="w-4 h-4 text-[#9E7420] absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={linkInputs[apt.appointmentId] || ''}
+                            onChange={(e) =>
+                              setLinkInputs((prev) => ({
+                                ...prev,
+                                [apt.appointmentId]: e.target.value,
+                              }))
+                            }
+                            placeholder="Add video call link (Meet/Zoom) or phone number..."
+                            className="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs text-[#102A22]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingId === apt.appointmentId}
+                          onClick={() => void handleSaveLink(apt.appointmentId)}
+                          className="px-4 py-2 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] text-xs font-semibold cursor-pointer hover:bg-[#0D3B2E]/5 shrink-0"
+                        >
+                          Save link
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[#7A570F] pt-3 border-t border-[#E4D9BE]/80">
+                        Payment verification is pending with Ayurveez admin. Consultation and
+                        prescription open automatically once confirmed.
+                      </p>
+                    )}
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>

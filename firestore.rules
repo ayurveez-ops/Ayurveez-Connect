@@ -132,30 +132,95 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll(['platformFeePct', 'updatedAt']) &&
+        data.keys().hasOnly(['platformFeePct', 'upiId', 'accountName', 'bankName', 'accountNumber', 'ifscCode', 'updatedBy', 'updatedAt']) &&
+        data.platformFeePct is number && data.platformFeePct >= 0 && data.platformFeePct <= 50 &&
+        isOptString(data, 'upiId', 100) &&
+        isOptString(data, 'accountName', 120) &&
+        isOptString(data, 'bankName', 120) &&
+        isOptString(data, 'accountNumber', 40) &&
+        isOptString(data, 'ifscCode', 20) &&
+        isOptString(data, 'updatedBy', 200) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAmountLock(data) {
+      return data.keys().hasAll(['roundedRupees', 'paise', 'amountPaise', 'bookingId', 'expiresAt', 'createdAt']) &&
+        data.keys().hasOnly(['roundedRupees', 'paise', 'amountPaise', 'bookingId', 'expiresAt', 'createdAt']) &&
+        data.roundedRupees is number && data.roundedRupees >= 0 && data.roundedRupees <= 100000 &&
+        data.paise is number && data.paise >= 1 && data.paise <= 99 &&
+        data.amountPaise is number && data.amountPaise >= 1 && data.amountPaise <= 10000099 &&
+        isValidId(data.bookingId) &&
+        data.expiresAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
     function isValidAppointment(data, appointmentId) {
       return data.keys().hasAll(['appointmentId', 'lockId', 'doctorId', 'doctorName', 'doctorSlug', 'patientId', 'patientName', 'patientAge', 'patientGender', 'symptoms', 'consentGiven', 'date', 'slot', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['appointmentId', 'lockId', 'doctorId', 'doctorName', 'doctorSlug', 'clinicName', 'clinicAddress', 'clinicPhone', 'patientId', 'patientName', 'patientEmail', 'patientMobile', 'patientAge', 'patientGender', 'symptoms', 'medicalHistory', 'consentGiven', 'date', 'slot', 'status', 'consultationLink', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'appointmentId', 'bookingId', 'lockId', 'amountLockId', 'doctorId', 'doctorName', 'doctorSlug',
+          'clinicName', 'clinicAddress', 'clinicPhone', 'consultationMode',
+          'patientId', 'patientName', 'patientEmail', 'patientMobile', 'whatsappNumber', 'messageConsent',
+          'patientAge', 'patientHeightCm', 'patientWeightKg', 'patientBmi', 'patientGender',
+          'symptoms', 'medicalHistory', 'consentGiven', 'date', 'slot', 'status', 'consultationLink',
+          'paymentStatus', 'consultationFee', 'platformFeePct', 'platformFee', 'roundUpDiff',
+          'uniquePaise', 'matchingAmount', 'totalPayable', 'amountPaise',
+          'paymentSubmittedAt', 'paymentVerifiedAt', 'paymentRejectedAt', 'paymentRejectionReason',
+          'verificationEmailStatus', 'verificationEmailError', 'rejectionEmailStatus', 'rejectionEmailError',
+          'payoutStatus', 'payoutAmount', 'payoutReference', 'payoutDate',
+          'createdAt', 'updatedAt'
+        ]) &&
         data.appointmentId == appointmentId &&
+        (!('bookingId' in data) || isValidId(data.bookingId)) &&
         isValidId(data.lockId) &&
+        (!('amountLockId' in data) || (data.amountLockId is string && data.amountLockId.size() <= 64)) &&
         isValidId(data.doctorId) &&
         data.doctorName is string && data.doctorName.size() >= 1 && data.doctorName.size() <= 120 &&
         isValidSlug(data.doctorSlug) &&
         isOptString(data, 'clinicName', 160) &&
         isOptString(data, 'clinicAddress', 300) &&
         isOptString(data, 'clinicPhone', 40) &&
+        (!('consultationMode' in data) || data.consultationMode in ['online', 'clinic']) &&
         isValidId(data.patientId) &&
         data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 120 &&
         isOptString(data, 'patientEmail', 200) &&
         isOptString(data, 'patientMobile', 25) &&
+        (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 15)) &&
+        (!('messageConsent' in data) || data.messageConsent is bool) &&
         data.patientAge is number && data.patientAge >= 0 && data.patientAge <= 120 &&
+        (!('patientHeightCm' in data) || (data.patientHeightCm is number && data.patientHeightCm >= 0 && data.patientHeightCm <= 300)) &&
+        (!('patientWeightKg' in data) || (data.patientWeightKg is number && data.patientWeightKg >= 0 && data.patientWeightKg <= 400)) &&
+        (!('patientBmi' in data) || (data.patientBmi is number && data.patientBmi >= 0 && data.patientBmi <= 150)) &&
         data.patientGender in ['Female', 'Male', 'Other'] &&
         data.symptoms is string && data.symptoms.size() >= 2 && data.symptoms.size() <= 1000 &&
         isOptString(data, 'medicalHistory', 1000) &&
         data.consentGiven == true &&
         isValidDate(data.date) &&
         data.slot is string && data.slot.size() >= 1 && data.slot.size() <= 30 &&
-        data.status in ['booked', 'waiting', 'in_consultation', 'done', 'cancelled'] &&
+        data.status in ['payment_pending', 'confirmed', 'booked', 'waiting', 'in_consultation', 'done', 'cancelled'] &&
         isOptString(data, 'consultationLink', 400) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['pending', 'verified', 'rejected']) &&
+        (!('consultationFee' in data) || (data.consultationFee is number && data.consultationFee >= 0 && data.consultationFee <= 50000)) &&
+        (!('platformFeePct' in data) || (data.platformFeePct is number && data.platformFeePct >= 0 && data.platformFeePct <= 50)) &&
+        (!('platformFee' in data) || (data.platformFee is number && data.platformFee >= 0 && data.platformFee <= 25000)) &&
+        (!('roundUpDiff' in data) || (data.roundUpDiff is number && data.roundUpDiff >= 0 && data.roundUpDiff <= 1)) &&
+        (!('uniquePaise' in data) || (data.uniquePaise is number && data.uniquePaise >= 1 && data.uniquePaise <= 99)) &&
+        (!('matchingAmount' in data) || (data.matchingAmount is number && data.matchingAmount >= 0 && data.matchingAmount <= 2)) &&
+        (!('totalPayable' in data) || (data.totalPayable is number && data.totalPayable >= 0 && data.totalPayable <= 100000)) &&
+        (!('amountPaise' in data) || (data.amountPaise is number && data.amountPaise >= 0 && data.amountPaise <= 10000099)) &&
+        (!('paymentSubmittedAt' in data) || data.paymentSubmittedAt is timestamp) &&
+        (!('paymentVerifiedAt' in data) || data.paymentVerifiedAt is timestamp) &&
+        (!('paymentRejectedAt' in data) || data.paymentRejectedAt is timestamp) &&
+        isOptString(data, 'paymentRejectionReason', 400) &&
+        (!('verificationEmailStatus' in data) || data.verificationEmailStatus in ['not_sent', 'sent', 'failed']) &&
+        isOptString(data, 'verificationEmailError', 400) &&
+        (!('rejectionEmailStatus' in data) || data.rejectionEmailStatus in ['not_sent', 'sent', 'failed']) &&
+        isOptString(data, 'rejectionEmailError', 400) &&
+        (!('payoutStatus' in data) || data.payoutStatus in ['unpaid', 'paid']) &&
+        (!('payoutAmount' in data) || (data.payoutAmount is number && data.payoutAmount >= 0 && data.payoutAmount <= 50000)) &&
+        isOptString(data, 'payoutReference', 120) &&
+        isOptString(data, 'payoutDate', 20) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -197,6 +262,21 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if false;
       allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /settings/{settingId} (Admin-only platform fee configuration)
+    // -------------------------------------------------------------------------
+    match /settings/{settingId} {
+      allow get: if settingId == 'platform';
+      allow list: if false;
+
+      allow create, update: if isAdmin() &&
+        settingId == 'platform' &&
+        isValidPlatformSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if false;
     }
 
     // -------------------------------------------------------------------------
@@ -351,7 +431,6 @@ service cloud.firestore {
         isValidSlotLock(incoming()) &&
         incoming().active == true &&
         incoming().createdAt == request.time &&
-        exists(/databases/$(database)/documents/doctors/$(incoming().doctorId)) &&
         get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.approvalStatus == 'approved' &&
         get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('blocked', false) != true;
 
@@ -359,8 +438,38 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Collection: /amount_locks/{lockId} (PII-free 48-hour unique-paise lock)
+    // -------------------------------------------------------------------------
+    match /amount_locks/{lockId} {
+      allow get: if isSignedIn() && isValidId(lockId);
+      allow list: if isSignedIn();
+
+      allow create: if isVerified() &&
+        isNotBlocked(request.auth.uid) &&
+        isValidId(lockId) &&
+        isValidAmountLock(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(50, 'h');
+
+      allow update: if isAdmin() || (
+        isVerified() &&
+        isNotBlocked(request.auth.uid) &&
+        isValidId(lockId) &&
+        existing().expiresAt <= request.time + duration.value(5, 'm') &&
+        isValidAmountLock(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(50, 'h')
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
     // Collection: /appointments/{appointmentId}
     // Unapproved doctors CANNOT see patients. Double booking strictly rejected.
+    // Doctors are strictly VIEW-ONLY on payments and CANNOT verify/reject.
     // -------------------------------------------------------------------------
     match /appointments/{appointmentId} {
       allow get: if isSignedIn() && isValidId(appointmentId) && (
@@ -379,12 +488,15 @@ service cloud.firestore {
         isValidId(appointmentId) &&
         isValidAppointment(incoming(), appointmentId) &&
         incoming().patientId == request.auth.uid &&
-        incoming().status == 'booked' &&
+        incoming().status == 'payment_pending' &&
+        incoming().paymentStatus == 'pending' &&
+        incoming().payoutStatus == 'unpaid' &&
+        incoming().messageConsent == true &&
+        incoming().patientEmail is string && incoming().patientEmail.size() >= 3 &&
+        incoming().whatsappNumber is string && incoming().whatsappNumber.matches('^[0-9]{10}$') &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        !exists(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
         existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
-        exists(/databases/$(database)/documents/doctors/$(incoming().doctorId)) &&
         get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.approvalStatus == 'approved' &&
         get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('blocked', false) != true;
 
@@ -400,21 +512,19 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            existing().status in ['booked', 'waiting', 'in_consultation'] &&
-            (
-              (
-                existing().doctorId == request.auth.uid &&
-                isApprovedDoctor(request.auth.uid) &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consultationLink', 'updatedAt'])
-              ) ||
-              (
-                existing().patientId == request.auth.uid &&
-                isNotBlocked(request.auth.uid) &&
-                existing().status in ['booked', 'waiting'] &&
-                incoming().status == 'cancelled' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-              )
-            )
+            existing().doctorId == request.auth.uid &&
+            isApprovedDoctor(request.auth.uid) &&
+            existing().get('paymentStatus', 'verified') == 'verified' &&
+            existing().status in ['confirmed', 'booked', 'waiting', 'in_consultation'] &&
+            incoming().status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consultationLink', 'updatedAt'])
+          ) ||
+          (
+            existing().patientId == request.auth.uid &&
+            isNotBlocked(request.auth.uid) &&
+            existing().status in ['payment_pending', 'confirmed', 'booked', 'waiting'] &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
         );
 
@@ -425,6 +535,7 @@ service cloud.firestore {
     // Collection: /prescriptions/{prescriptionId}
     // Drafts visible ONLY to assigned approved doctor & admin.
     // Approved prescriptions readable by patient, doctor & admin, locked against tampering.
+    // Prescription creation strictly blocked unless the booking is confirmed/verified.
     // -------------------------------------------------------------------------
     match /prescriptions/{prescriptionId} {
       allow get: if isSignedIn() && isValidId(prescriptionId) && (
@@ -446,6 +557,8 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/appointments/$(incoming().appointmentId)) &&
         get(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.doctorId == request.auth.uid &&
         get(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.patientId == incoming().patientId &&
+        get(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.get('paymentStatus', 'verified') == 'verified' &&
+        get(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 

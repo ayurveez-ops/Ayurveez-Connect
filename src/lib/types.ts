@@ -1,7 +1,72 @@
 export type UserRole = 'patient' | 'doctor' | 'admin';
 export type Language = 'en' | 'hi';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'locked';
-export type AppointmentStatus = 'booked' | 'waiting' | 'in_consultation' | 'done' | 'cancelled';
+export type AppointmentStatus =
+  | 'payment_pending'
+  | 'confirmed'
+  | 'booked'
+  | 'waiting'
+  | 'in_consultation'
+  | 'done'
+  | 'cancelled';
+export type PaymentStatus = 'pending' | 'verified' | 'rejected';
+export type PayoutStatus = 'unpaid' | 'paid';
+export type EmailDeliveryStatus = 'not_sent' | 'sent' | 'failed';
+
+export const AYURVEEZ_PAYMENT_DETAILS = {
+  payeeName: 'Ayurveez Connect',
+  accountName: 'Ravi Shankar Kumar',
+  upiId: 'thersk@axl',
+  bankName: 'State Bank Of India',
+  accountNumber: '41139275178',
+  ifscCode: 'SBIN0061746',
+  defaultPlatformFeePct: 2,
+  supportEmail: 'ayurveez@gmail.com',
+} as const;
+
+export const MIN_BOOKING_LEAD_HOURS = 6;
+export const AMOUNT_LOCK_HOURS = 48;
+
+export interface PlatformSettings {
+  platformFeePct: number;
+  upiId?: string;
+  accountName?: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
+export interface AmountLock {
+  roundedRupees: number;
+  paise: number;
+  amountPaise: number;
+  bookingId: string;
+  expiresAt?: unknown;
+  createdAt?: unknown;
+}
+
+export interface PaymentQuote {
+  bookingId: string;
+  doctorId: string;
+  doctorName: string;
+  date: string;
+  slot: string;
+  consultationFee: number;
+  platformFeePct: number;
+  platformFee: number;
+  roundUpDiff: number;
+  roundedBaseRupees: number;
+  uniquePaise: number;
+  matchingAmount: number;
+  totalPayable: number;
+  amountPaise: number;
+  amountLockId: string;
+  upiUri: string;
+  expiresAtMs: number;
+  quoteToken: string;
+}
 
 export interface UserProfile {
   uid: string;
@@ -64,18 +129,26 @@ export interface DoctorPrivate {
 
 export interface Appointment {
   appointmentId: string;
+  bookingId?: string;
   lockId: string;
+  amountLockId?: string;
   doctorId: string;
   doctorName: string;
   doctorSlug: string;
   clinicName?: string;
   clinicAddress?: string;
   clinicPhone?: string;
+  consultationMode?: 'online' | 'clinic';
   patientId: string;
   patientName: string;
   patientEmail?: string;
   patientMobile?: string;
+  whatsappNumber?: string;
+  messageConsent?: boolean;
   patientAge: number;
+  patientHeightCm?: number;
+  patientWeightKg?: number;
+  patientBmi?: number;
   patientGender: 'Female' | 'Male' | 'Other';
   symptoms: string;
   medicalHistory?: string;
@@ -84,6 +157,27 @@ export interface Appointment {
   slot: string;
   status: AppointmentStatus;
   consultationLink?: string;
+  paymentStatus?: PaymentStatus;
+  consultationFee?: number;
+  platformFeePct?: number;
+  platformFee?: number;
+  roundUpDiff?: number;
+  uniquePaise?: number;
+  matchingAmount?: number;
+  totalPayable?: number;
+  amountPaise?: number;
+  paymentSubmittedAt?: unknown;
+  paymentVerifiedAt?: unknown;
+  paymentRejectedAt?: unknown;
+  paymentRejectionReason?: string;
+  verificationEmailStatus?: EmailDeliveryStatus;
+  verificationEmailError?: string;
+  rejectionEmailStatus?: EmailDeliveryStatus;
+  rejectionEmailError?: string;
+  payoutStatus?: PayoutStatus;
+  payoutAmount?: number;
+  payoutReference?: string;
+  payoutDate?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -221,6 +315,15 @@ export function parseSlotToMinutes(slot: string): number | null {
   return hours * 60 + minutes;
 }
 
+export function getSlotDateTime(isoDate: string, slot: string): Date | null {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const slotMins = parseSlotToMinutes(slot);
+  if (!y || !m || !d || slotMins === null) return null;
+  const hours = Math.floor(slotMins / 60);
+  const minutes = slotMins % 60;
+  return new Date(y, m - 1, d, hours, minutes, 0, 0);
+}
+
 export function isSlotInPast(isoDate: string, slot: string, now = new Date()): boolean {
   const today = getTodayIso(now);
   if (isoDate < today) return true;
@@ -229,6 +332,101 @@ export function isSlotInPast(isoDate: string, slot: string, now = new Date()): b
   if (slotMins === null) return false;
   const nowMins = now.getHours() * 60 + now.getMinutes();
   return slotMins <= nowMins;
+}
+
+export function isSlotWithinLeadWindow(
+  isoDate: string,
+  slot: string,
+  now = new Date(),
+  minHours = MIN_BOOKING_LEAD_HOURS
+): boolean {
+  const dt = getSlotDateTime(isoDate, slot);
+  if (!dt) return false;
+  return dt.getTime() - now.getTime() < minHours * 60 * 60 * 1000;
+}
+
+export function isSlotBookable(isoDate: string, slot: string, now = new Date()): boolean {
+  return !isSlotInPast(isoDate, slot, now) && !isSlotWithinLeadWindow(isoDate, slot, now);
+}
+
+export function formatInr(amount: number | undefined | null): string {
+  const num = Number(amount ?? 0);
+  if (!Number.isFinite(num)) return '₹0.00';
+  return `₹${num.toFixed(2)}`;
+}
+
+export function isAppointmentConfirmed(apt: Appointment): boolean {
+  if (apt.paymentStatus === 'pending' || apt.paymentStatus === 'rejected') return false;
+  if (apt.status === 'payment_pending' || apt.status === 'cancelled') return false;
+  return true;
+}
+
+export function getDoctorFacingStatusLabel(apt: Appointment): 'Payment pending' | 'Confirmed' | 'Cancelled' {
+  if (apt.paymentStatus === 'rejected' || apt.status === 'cancelled') return 'Cancelled';
+  if (apt.paymentStatus === 'pending' || apt.status === 'payment_pending') return 'Payment pending';
+  return 'Confirmed';
+}
+
+export function formatTimestampDisplay(ts: unknown): string {
+  if (!ts) return '—';
+  if (typeof ts === 'string' || typeof ts === 'number') {
+    const dt = new Date(ts);
+    return Number.isNaN(dt.getTime())
+      ? '—'
+      : dt.toLocaleString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+  }
+  const maybeTs = ts as { toDate?: () => Date; seconds?: number };
+  if (typeof maybeTs.toDate === 'function') {
+    const dt = maybeTs.toDate();
+    return dt.toLocaleString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  if (typeof maybeTs.seconds === 'number') {
+    const dt = new Date(maybeTs.seconds * 1000);
+    return dt.toLocaleString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  return '—';
+}
+
+export function buildWhatsAppVerifyUrl(apt: Appointment): string | null {
+  const digits = (apt.whatsappNumber || apt.patientMobile || '').replace(/\D/g, '').slice(-10);
+  if (digits.length !== 10) return null;
+  const bookingId = apt.bookingId || apt.appointmentId;
+  const lines = [
+    `Namaste ${apt.patientName},`,
+    '',
+    'Your payment has been verified and your consultation is CONFIRMED on Ayurveez Connect!',
+    '',
+    `Booking ID: ${bookingId}`,
+    `Doctor: ${apt.doctorName}`,
+    `Date & Time: ${formatDisplayDate(apt.date)} at ${apt.slot}`,
+    apt.consultationMode === 'clinic'
+      ? `Mode: Clinic Visit${apt.clinicName ? ` (${apt.clinicName})` : ''}`
+      : 'Mode: Online Consultation',
+    apt.consultationLink ? `Meeting Link: ${apt.consultationLink}` : '',
+    apt.totalPayable !== undefined ? `Amount Paid: ${formatInr(apt.totalPayable)}` : '',
+    '',
+    'For any help, contact ayurveez@gmail.com',
+    '— Ayurveez Connect Team',
+  ].filter(Boolean);
+  return `https://wa.me/91${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
 }
 
 export function formatDisplayDate(isoDate: string): string {
@@ -250,11 +448,35 @@ export function getWeekdayShort(isoDate: string): string {
 
 export function formatStatusLabel(status: AppointmentStatus): string {
   const map: Record<AppointmentStatus, string> = {
-    booked: 'Booked',
+    payment_pending: 'Payment pending',
+    confirmed: 'Confirmed',
+    booked: 'Confirmed',
     waiting: 'Waiting',
     in_consultation: 'In consultation',
     done: 'Done',
     cancelled: 'Cancelled',
   };
   return map[status] || status;
+}
+
+export function stripSampleDraftLabel(text: string): string {
+  return (text || '').replace(/\s*\(sample draft\)\s*/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+export function calculateBmi(
+  weightKgRaw?: number | string,
+  heightCmRaw?: number | string
+): { value: number; category: string } | null {
+  const w = Number(weightKgRaw);
+  const h = Number(heightCmRaw);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+  if (h < 30 || h > 300 || w < 1 || w > 400) return null;
+  const meters = h / 100;
+  const bmi = Math.round((w / (meters * meters)) * 10) / 10;
+  if (!Number.isFinite(bmi) || bmi <= 0) return null;
+  let category = 'Normal weight';
+  if (bmi < 18.5) category = 'Underweight';
+  else if (bmi >= 30) category = 'Obese';
+  else if (bmi >= 25) category = 'Overweight';
+  return { value: bmi, category };
 }

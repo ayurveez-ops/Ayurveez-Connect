@@ -7,6 +7,7 @@ import { HomePage } from './components/HomePage';
 import { FindDoctorView } from './components/FindDoctorView';
 import { DoctorRegistrationView } from './components/DoctorRegistrationView';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { AdminPaymentsView } from './components/AdminPaymentsView';
 import { DoctorBookingPage } from './components/DoctorBookingPage';
 import { DoctorDashboardView } from './components/DoctorDashboardView';
 import { ConsultationView } from './components/ConsultationView';
@@ -17,7 +18,7 @@ import {
   SinglePrescriptionView,
 } from './components/PatientViews';
 import { LegalPage } from './components/LegalPages';
-import type { Appointment } from './lib/types';
+import { isAppointmentConfirmed, type Appointment } from './lib/types';
 
 function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute {
   const drMatch = pathname.match(/^\/dr\/([a-z0-9-]+)\/?$/i);
@@ -172,7 +173,10 @@ const AppShell: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => void logout().then(() => navigate({ view: 'home' }))}
+            onClick={() => {
+              navigate({ view: 'home' });
+              void logout();
+            }}
             className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-sm font-semibold cursor-pointer"
           >
             <LogOut className="w-4 h-4 text-[#D8B45F]" />
@@ -297,6 +301,11 @@ const AppShell: React.FC = () => {
             />
           );
         }
+        if (!isAppointmentConfirmed(activeConsultation.appointment)) {
+          return renderUnauthorized(
+            'Consultation and prescription open only after payment is verified and the booking is confirmed by the Ayurveez admin team.'
+          );
+        }
         return (
           <ConsultationView
             appointment={activeConsultation.appointment}
@@ -315,6 +324,20 @@ const AppShell: React.FC = () => {
             }}
           />
         );
+
+      case 'admin_payments':
+        if (!user) {
+          return requireSignInPrompt(
+            'Admin sign-in required',
+            'Sign in with the ayurveez@gmail.com Google account to verify payments.'
+          );
+        }
+        if (role !== 'admin') {
+          return renderUnauthorized(
+            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access payment verification.'
+          );
+        }
+        return <AdminPaymentsView />;
 
       case 'admin_pending':
       case 'admin_all':
@@ -349,6 +372,7 @@ const AppShell: React.FC = () => {
                       : 'admin_all',
               })
             }
+            onOpenPayments={() => navigate({ view: 'admin_payments' })}
           />
         );
 

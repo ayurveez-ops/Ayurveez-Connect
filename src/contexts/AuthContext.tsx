@@ -46,6 +46,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Prevent concurrent getDoc/setDoc race between onAuthStateChanged and signInWithPopup
   const inFlightLoadsRef = useRef<Map<string, Promise<UserProfile | null>>>(new Map());
   const pendingRoleRef = useRef<'patient' | 'doctor' | undefined>(undefined);
+  const authGenerationRef = useRef(0);
 
   const setLanguage = useCallback((lang: Language) => {
     setLanguageState(lang);
@@ -64,6 +65,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return existingPromise;
       }
 
+      const genAtStart = authGenerationRef.current;
       const task = (async () => {
         const effectiveRole = intendedRole || pendingRoleRef.current;
         pendingRoleRef.current = undefined;
@@ -77,8 +79,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let snap;
         try {
           snap = await getDoc(userRef);
-        } catch (error) {
-          handleFirestoreError(error, OperationType.GET, userPath);
+        } catch (firstErr) {
+          const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+          const code = (firstErr as { code?: string })?.code || '';
+          const isTransientOffline =
+            code === 'unavailable' ||
+            msg.includes('client is offline') ||
+            msg.includes('unavailable');
+          if (isTransientOffline) {
+            await new Promise((r) => setTimeout(r, 1200));
+            try {
+              snap = await getDoc(userRef);
+            } catch (retryErr) {
+              handleFirestoreError(retryErr, OperationType.GET, userPath);
+            }
+          } else {
+            handleFirestoreError(firstErr, OperationType.GET, userPath);
+          }
         }
 
         let loadedProfile: UserProfile | null = null;
@@ -149,14 +166,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
+        if (authGenerationRef.current !== genAtStart || auth.currentUser?.uid !== uid) {
+          return null;
+        }
         setProfile(loadedProfile);
 
         // Fetch doctor profile if user is a doctor or admin (to support dual view)
         try {
           const docSnap = await getDoc(doc(db, 'doctors', uid));
-          setDoctorProfile(docSnap.exists() ? (docSnap.data() as DoctorPublic) : null);
+          if (authGenerationRef.current === genAtStart && auth.currentUser?.uid === uid) {
+            setDoctorProfile(docSnap.exists() ? (docSnap.data() as DoctorPublic) : null);
+          }
         } catch {
-          setDoctorProfile(null);
+          if (authGenerationRef.current === genAtStart && auth.currentUser?.uid === uid) {
+            setDoctorProfile(null);
+          }
         }
 
         return loadedProfile;
@@ -223,10 +247,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const logout = useCallback(async () => {
-    await signOut(auth);
+    authGenerationRef.current += 1;
+    inFlightLoadsRef.current.clear();
     setUser(null);
     setProfile(null);
     setDoctorProfile(null);
+    await signOut(auth);
   }, []);
 
   const refreshProfile = useCallback(async () => {

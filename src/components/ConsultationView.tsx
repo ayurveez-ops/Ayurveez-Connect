@@ -20,11 +20,13 @@ import {
   savePrescriptionRecord,
   triggerPrescriptionEmail,
 } from '../lib/firestoreService';
-import type {
-  Appointment,
-  DoctorPublic,
-  MedicineItem,
-  Prescription,
+import {
+  isAppointmentConfirmed,
+  stripSampleDraftLabel,
+  type Appointment,
+  type DoctorPublic,
+  type MedicineItem,
+  type Prescription,
 } from '../lib/types';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal';
 
@@ -108,7 +110,7 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         medicalHistory: appointment.medicalHistory || '',
         doctorNotes: notes,
       });
-      setDiagnosis(draft.suggestedDiagnosis || diagnosis);
+      setDiagnosis(stripSampleDraftLabel(draft.suggestedDiagnosis || '') || diagnosis);
       setNotes((prev) =>
         prev.trim()
           ? `${prev.trim()}\n\n${draft.suggestedNotes}`
@@ -251,6 +253,26 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
     );
   }
 
+  if (!isAppointmentConfirmed(appointment)) {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+        <h1 className="font-display text-3xl font-semibold text-[#0D3B2E]">
+          Booking not confirmed yet
+        </h1>
+        <p className="text-sm text-[#355248]">
+          Consultation and prescription open only after payment is verified by the Ayurveez admin team.
+        </p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="px-6 py-3 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-sm font-semibold cursor-pointer"
+        >
+          Back to queue
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       {/* Header & Back */}
@@ -294,7 +316,16 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
               <p className="text-xs text-[#D8B45F] tabular-nums">
                 {appointment.patientAge} yrs · {appointment.patientGender}
                 {appointment.patientMobile ? ` · ${appointment.patientMobile}` : ''}
+                {appointment.consultationMode === 'clinic' ? ' · Clinic Visit' : ' · Online'}
               </p>
+              {(appointment.patientWeightKg || appointment.patientHeightCm || appointment.patientBmi) && (
+                <p className="text-[11px] text-[#FAF6EE]/85 tabular-nums mt-0.5">
+                  {appointment.patientWeightKg ? `Weight: ${appointment.patientWeightKg} kg` : ''}
+                  {appointment.patientWeightKg && appointment.patientHeightCm ? ' · ' : ''}
+                  {appointment.patientHeightCm ? `Height: ${appointment.patientHeightCm} cm` : ''}
+                  {appointment.patientBmi ? ` · BMI: ${appointment.patientBmi}` : ''}
+                </p>
+              )}
             </div>
           </div>
           <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#FAF6EE]/90 tabular-nums">

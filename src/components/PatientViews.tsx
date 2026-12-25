@@ -8,7 +8,13 @@ import {
   listPatientAppointments,
   updateUserProfileFields,
 } from '../lib/firestoreService';
-import { formatStatusLabel, type Appointment, type Prescription } from '../lib/types';
+import {
+  formatInr,
+  formatStatusLabel,
+  stripSampleDraftLabel,
+  type Appointment,
+  type Prescription,
+} from '../lib/types';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal';
 import type { AppRoute } from './ShellHeader';
 
@@ -80,59 +86,106 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
         </div>
       ) : (
         <div className="space-y-4">
-          {appointments.map((apt) => (
-            <article
-              key={apt.appointmentId}
-              className="p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-3"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">
-                    {apt.doctorName}
-                  </h2>
-                  <p className="text-sm text-[#1B6650] tabular-nums">
-                    {apt.date} · {apt.slot} · {formatStatusLabel(apt.status)}
-                  </p>
-                </div>
-                {(apt.status === 'booked' || apt.status === 'waiting') && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCancel(apt.appointmentId)}
-                    className="self-start px-4 py-2 rounded-xl border border-rose-300 text-rose-800 text-xs font-semibold cursor-pointer hover:bg-rose-50"
-                  >
-                    Cancel
-                  </button>
-                )}
-              </div>
+          {appointments.map((apt) => {
+            const isPendingPay = apt.paymentStatus === 'pending' || apt.status === 'payment_pending';
+            const isRejectedPay = apt.paymentStatus === 'rejected';
+            const canCancel =
+              apt.status === 'payment_pending' ||
+              apt.status === 'confirmed' ||
+              apt.status === 'booked' ||
+              apt.status === 'waiting';
 
-              {apt.clinicName && (
-                <p className="text-xs text-[#4A645B]">{apt.clinicName} — {apt.clinicAddress}</p>
-              )}
-
-              {apt.consultationLink ? (
-                <div className="p-3.5 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/30 flex items-center justify-between gap-3">
-                  <span className="inline-flex items-center gap-2 text-xs font-medium text-[#0D3B2E] truncate">
-                    <Video className="w-4 h-4 text-[#1B6650] shrink-0" />
-                    <span className="truncate">{apt.consultationLink}</span>
-                  </span>
-                  {apt.consultationLink.startsWith('http') && (
-                    <a
-                      href={apt.consultationLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold shrink-0"
+            return (
+              <article
+                key={apt.appointmentId}
+                className="p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">
+                        {apt.doctorName}
+                      </h2>
+                      <span
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider ${
+                          isRejectedPay
+                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                            : isPendingPay
+                              ? 'bg-[#FDF4DF] text-[#9E7420] border-[#C49A3B]/40'
+                              : apt.status === 'cancelled'
+                                ? 'bg-stone-100 text-stone-600 border-stone-200'
+                                : 'bg-[#E3EFEA] text-[#1B6650] border-[#1B6650]/30'
+                        }`}
+                      >
+                        {isRejectedPay ? 'Payment rejected' : formatStatusLabel(apt.status)}
+                      </span>
+                    </div>
+                    <p className="text-sm text-[#1B6650] tabular-nums">
+                      {apt.date} · {apt.slot}
+                      {apt.totalPayable !== undefined ? ` · Paid: ${formatInr(apt.totalPayable)}` : ''}
+                    </p>
+                    <p className="text-xs font-mono text-[#5A736A]">
+                      Booking ID: {apt.bookingId || apt.appointmentId}
+                    </p>
+                  </div>
+                  {canCancel && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCancel(apt.appointmentId)}
+                      className="self-start px-4 py-2 rounded-xl border border-rose-300 text-rose-800 text-xs font-semibold cursor-pointer hover:bg-rose-50"
                     >
-                      Join <ExternalLink className="w-3 h-3" />
-                    </a>
+                      Cancel
+                    </button>
                   )}
                 </div>
-              ) : (
-                <p className="text-xs text-[#789087]">
-                  Consultation video/phone link will appear here once added by your doctor.
-                </p>
-              )}
-            </article>
-          ))}
+
+                {apt.consultationMode === 'clinic' ? (
+                  <p className="text-xs text-[#4A645B]">
+                    <span className="font-semibold text-[#0D3B2E]">Clinic visit:</span>{' '}
+                    {apt.clinicName}{apt.clinicAddress ? ` — ${apt.clinicAddress}` : ''}
+                  </p>
+                ) : (
+                  <p className="text-xs font-medium text-[#1B6650]">Online consultation</p>
+                )}
+
+                {isPendingPay ? (
+                  <div className="p-3.5 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/40 text-xs text-[#5E440C] leading-relaxed">
+                    We are verifying your payment. This generally takes 3-4 hours. Your booking ID
+                    and meeting link will be sent to your email and WhatsApp.
+                  </div>
+                ) : isRejectedPay ? (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 leading-relaxed">
+                    We could not verify this payment. If you transferred the amount, please contact{' '}
+                    <a href="mailto:ayurveez@gmail.com" className="underline font-semibold">
+                      ayurveez@gmail.com
+                    </a>{' '}
+                    with your booking ID ({apt.bookingId || apt.appointmentId}).
+                  </div>
+                ) : apt.consultationLink ? (
+                  <div className="p-3.5 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/30 flex items-center justify-between gap-3">
+                    <span className="inline-flex items-center gap-2 text-xs font-medium text-[#0D3B2E] truncate">
+                      <Video className="w-4 h-4 text-[#1B6650] shrink-0" />
+                      <span className="truncate">{apt.consultationLink}</span>
+                    </span>
+                    {apt.consultationLink.startsWith('http') && (
+                      <a
+                        href={apt.consultationLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold shrink-0"
+                      >
+                        Join <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#789087]">
+                    Consultation meeting link will appear here once added.
+                  </p>
+                )}
+              </article>
+            );
+          })}
         </div>
       )}
     </div>
@@ -198,7 +251,7 @@ export const MyPrescriptionsView: React.FC = () => {
             >
               <div className="space-y-1">
                 <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">
-                  {rx.diagnosis}
+                  {stripSampleDraftLabel(rx.diagnosis)}
                 </h2>
                 <p className="text-sm text-[#1B6650]">{rx.doctorName} · {rx.doctorDegree}</p>
                 <p className="text-xs text-[#4A645B] tabular-nums">{rx.date} · {rx.medicines.length} medicines</p>
@@ -320,7 +373,7 @@ export const SinglePrescriptionView: React.FC<{
             Ayurvedic Prescription
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0D3B2E]">
-            {rx.diagnosis}
+            {stripSampleDraftLabel(rx.diagnosis)}
           </h1>
           <p className="text-sm text-[#1B6650]">
             {rx.doctorName} · {rx.doctorDegree} (Reg: {rx.doctorRegNumber})
