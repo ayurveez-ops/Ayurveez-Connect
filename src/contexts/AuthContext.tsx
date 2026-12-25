@@ -207,6 +207,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
           return null;
         }
+        if (code === 'auth/unauthorized-domain') {
+          const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+          setAuthError(
+            `Google sign-in is blocked for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains (project: ninth-primer-r71nt), then try again.`
+          );
+          return null;
+        }
         const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
         setAuthError(msg);
         return null;

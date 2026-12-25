@@ -19,7 +19,7 @@ import {
 import { LegalPage } from './components/LegalPages';
 import type { Appointment } from './lib/types';
 
-function parseRouteFromPath(pathname: string, search = ''): AppRoute {
+function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute {
   const drMatch = pathname.match(/^\/dr\/([a-z0-9-]+)\/?$/i);
   if (drMatch && drMatch[1]) {
     return { view: 'doctor_profile', slug: drMatch[1].toLowerCase() };
@@ -29,9 +29,22 @@ function parseRouteFromPath(pathname: string, search = ''): AppRoute {
     return { view: 'view_prescription', prescriptionId: rxMatch[1] };
   }
   const params = new URLSearchParams(search);
+  const drParam = params.get('dr')?.trim().toLowerCase();
+  if (drParam && /^[a-z0-9-]+$/.test(drParam)) {
+    return { view: 'doctor_profile', slug: drParam };
+  }
   const rxParam = params.get('rx')?.trim();
   if (rxParam && /^[a-zA-Z0-9_-]+$/.test(rxParam)) {
     return { view: 'view_prescription', prescriptionId: rxParam };
+  }
+  const cleanHash = hash.replace(/^#/, '');
+  const hashDrMatch = cleanHash.match(/^\/dr\/([a-z0-9-]+)\/?$/i);
+  if (hashDrMatch && hashDrMatch[1]) {
+    return { view: 'doctor_profile', slug: hashDrMatch[1].toLowerCase() };
+  }
+  const hashRxMatch = cleanHash.match(/^\/rx\/([a-zA-Z0-9_-]+)\/?$/);
+  if (hashRxMatch && hashRxMatch[1]) {
+    return { view: 'view_prescription', prescriptionId: hashRxMatch[1] };
   }
   if (pathname === '/privacy') return { view: 'privacy' };
   if (pathname === '/terms') return { view: 'terms' };
@@ -50,7 +63,7 @@ const AppShell: React.FC = () => {
   const { user, profile, doctorProfile, authReady, authError, clearAuthError, signInWithGoogle, logout } =
     useAuth();
   const [route, setRoute] = useState<AppRoute>(() =>
-    parseRouteFromPath(window.location.pathname, window.location.search)
+    parseRouteFromPath(window.location.pathname, window.location.search, window.location.hash)
   );
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeConsultation, setActiveConsultation] = useState<{
@@ -62,7 +75,7 @@ const AppShell: React.FC = () => {
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
     const targetPath = pathForRoute(next);
-    if (window.location.pathname !== targetPath) {
+    if (window.location.pathname !== targetPath || window.location.search || window.location.hash) {
       window.history.pushState({}, '', targetPath);
     }
     if (next.view !== 'home' || !next.section) {
@@ -72,7 +85,7 @@ const AppShell: React.FC = () => {
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(parseRouteFromPath(window.location.pathname, window.location.search));
+      setRoute(parseRouteFromPath(window.location.pathname, window.location.search, window.location.hash));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
