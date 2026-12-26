@@ -287,8 +287,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const handleDoctorDecision = async (doctorId: string, status: 'approved' | 'rejected') => {
     setBusyId(doctorId);
     setError(null);
+    const reason = rejectReasons[doctorId] || '';
     try {
-      await adminSetDoctorApproval(doctorId, status, rejectReasons[doctorId] || '');
+      await adminSetDoctorApproval(doctorId, status, reason);
+      setDoctors((prev) =>
+        prev.map((d) =>
+          d.doctorId === doctorId
+            ? {
+                ...d,
+                approvalStatus: status,
+                rejectionReason: reason.trim(),
+                ...(status === 'approved' ? { blocked: false, blockedReason: '' } : {}),
+              }
+            : d
+        )
+      );
       await loadAll();
       flashNotice(`Doctor ${status === 'approved' ? 'approved' : 'rejected'}.`);
     } catch {
@@ -1027,35 +1040,50 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[#E4D9BE]">
-                  <input
-                    type="text"
-                    value={rejectReasons[doc.doctorId] || ''}
-                    onChange={(e) =>
-                      setRejectReasons((prev) => ({ ...prev, [doc.doctorId]: e.target.value }))
-                    }
-                    placeholder="Optional note if rejecting or locking..."
-                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs text-[#102A22]"
-                  />
-                  <button
-                    type="button"
-                    disabled={busyId === doc.doctorId}
-                    onClick={() => void handleDoctorDecision(doc.doctorId, 'rejected')}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    <XCircle className="w-4 h-4" />
-                    <span>Reject</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyId === doc.doctorId}
-                    onClick={() => void handleDoctorDecision(doc.doctorId, 'approved')}
-                    className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
-                    <span>Approve</span>
-                  </button>
-                </div>
+                {doc.approvalStatus === 'pending' && !isLocked ? (
+                  <div className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[#E4D9BE]">
+                    <input
+                      type="text"
+                      value={rejectReasons[doc.doctorId] || ''}
+                      onChange={(e) =>
+                        setRejectReasons((prev) => ({ ...prev, [doc.doctorId]: e.target.value }))
+                      }
+                      placeholder="Optional note if rejecting or locking..."
+                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs text-[#102A22]"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyId === doc.doctorId}
+                      onClick={() => void handleDoctorDecision(doc.doctorId, 'rejected')}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>Reject</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === doc.doctorId}
+                      onClick={() => void handleDoctorDecision(doc.doctorId, 'approved')}
+                      className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
+                      <span>Approve</span>
+                    </button>
+                  </div>
+                ) : doc.approvalStatus === 'approved' && !isLocked ? (
+                  <div className="pt-3 border-t border-[#E4D9BE] flex items-center gap-2 text-xs font-semibold text-[#1B6650]">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Approved — verified and accepting patient bookings</span>
+                  </div>
+                ) : doc.approvalStatus === 'rejected' && !isLocked ? (
+                  <div className="pt-3 border-t border-[#E4D9BE] flex items-center gap-2 text-xs font-medium text-rose-800">
+                    <XCircle className="w-4 h-4 shrink-0" />
+                    <span>
+                      Rejected
+                      {doc.rejectionReason ? ` — ${doc.rejectionReason}` : ''}
+                    </span>
+                  </div>
+                ) : null}
               </article>
             );
           })}

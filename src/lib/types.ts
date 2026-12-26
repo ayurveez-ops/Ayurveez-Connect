@@ -24,6 +24,45 @@ export const AYURVEEZ_PAYMENT_DETAILS = {
   supportEmail: 'ayurveez@gmail.com',
 } as const;
 
+export const AYURVEEZ_PAY_CONFIG = {
+  baseUrl: 'https://ayurveez-pg.vercel.app',
+  businessName: 'Ayurveez Connect',
+  businessSlug: 'ayurveez-connect',
+  websiteUrl: 'https://ayurveez-connect.vercel.app',
+  consoleUrl: 'https://ayurveez-pg.vercel.app/?business=ayurveez-connect',
+  defaultReturnUrl: 'https://ayurveez-connect.vercel.app',
+  workshopProductId: 'prod_connect_workshop',
+  workshopPriceInr: 999,
+} as const;
+
+export function buildAyurveezPayCheckoutUrl(params: {
+  title?: string;
+  amount?: number;
+  product?: string;
+  returnUrl?: string;
+  gatewayBaseUrl?: string;
+}): string {
+  const qs = new URLSearchParams();
+  qs.set('business', AYURVEEZ_PAY_CONFIG.businessSlug);
+  if (params.product) {
+    qs.set('product', params.product);
+  } else {
+    if (params.title) qs.set('title', params.title);
+    if (typeof params.amount === 'number' && Number.isFinite(params.amount) && params.amount > 0) {
+      qs.set('amount', params.amount.toFixed(2).replace(/\.00$/, ''));
+    }
+  }
+  const safeReturnUrl =
+    params.returnUrl ||
+    (typeof window !== 'undefined' && window.location?.href
+      ? window.location.href
+      : AYURVEEZ_PAY_CONFIG.defaultReturnUrl);
+  qs.set('returnUrl', safeReturnUrl);
+  const rawBase = (params.gatewayBaseUrl || AYURVEEZ_PAY_CONFIG.baseUrl).trim().replace(/\/+$/, '');
+  const safeBase = /^https?:\/\//i.test(rawBase) ? rawBase : AYURVEEZ_PAY_CONFIG.baseUrl;
+  return `${safeBase}/checkout?${qs.toString()}`;
+}
+
 export const MIN_BOOKING_LEAD_HOURS = 6;
 export const AMOUNT_LOCK_HOURS = 48;
 
@@ -34,8 +73,28 @@ export interface PlatformSettings {
   bankName?: string;
   accountNumber?: string;
   ifscCode?: string;
+  businessName?: string;
+  businessSlug?: 'ayurveez-connect';
+  websiteUrl?: string;
+  supportEmail?: string;
+  gatewayBaseUrl?: string;
+  verificationMode?: 'manual_bank';
   updatedAt?: unknown;
   updatedBy?: string;
+}
+
+export type CatalogProductCategory = 'workshop' | 'consultation' | 'package' | 'other';
+
+export interface CatalogProduct {
+  productId: string;
+  businessSlug: 'ayurveez-connect';
+  title: string;
+  description?: string;
+  category: CatalogProductCategory;
+  priceInr: number;
+  active: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface AmountLock {
@@ -211,9 +270,26 @@ export interface Prescription {
   dietAdvice?: string;
   lifestyleAdvice?: string;
   aiDraftUsed?: boolean;
+  prakriti?: string;
+  agni?: string;
+  kostha?: string;
+  selectedAcharya?: string;
+  medicosData?: string;
   status: 'draft' | 'approved';
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface MedicosPrescriptionSnapshot {
+  result: unknown;
+  patientAddress?: string;
+  patientContact?: string;
+  diseaseInput: string;
+  selectedAcharya: string;
+  confirmedMedicines: Record<string, boolean>;
+  confirmedShodhana: Record<string, boolean>;
+  confirmedInvestigations: Record<string, boolean>;
+  confirmedModernMedicines: Record<string, boolean>;
 }
 
 export interface AiSuggestionDraft {

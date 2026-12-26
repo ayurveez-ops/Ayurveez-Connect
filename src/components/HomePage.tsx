@@ -3,6 +3,7 @@ import {
   ArrowRight,
   CalendarDays,
   CheckCircle2,
+  GraduationCap,
   Mail,
   MapPin,
   Phone,
@@ -12,7 +13,11 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { getCopy } from '../lib/i18n';
 import { listApprovedDoctors } from '../lib/firestoreService';
-import type { DoctorPublic } from '../lib/types';
+import {
+  AYURVEEZ_PAY_CONFIG,
+  buildAyurveezPayCheckoutUrl,
+  type DoctorPublic,
+} from '../lib/types';
 import type { AppRoute } from './ShellHeader';
 
 interface HomePageProps {
@@ -254,6 +259,38 @@ export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection })
               ))}
             </div>
           )}
+        </div>
+      </section>
+
+      {/* Practitioner Workshop Seat (AYURVEEZ PAY Catalog Product) */}
+      <section className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 pt-14">
+        <div className="rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="flex items-start gap-4 max-w-2xl">
+            <div className="w-12 h-12 rounded-xl bg-[#0D3B2E] text-[#D8B45F] flex items-center justify-center shrink-0">
+              <GraduationCap className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#9E7420]">
+                For Ayurvedic Practitioners
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0D3B2E]">
+                Practitioner Workshop Seat — ₹{AYURVEEZ_PAY_CONFIG.workshopPriceInr}
+              </h2>
+              <p className="text-sm text-[#355248] leading-relaxed">
+                Reserve your seat for the Ayurveez Connect live clinical teleconsultation workshop.
+                Pay securely via AYURVEEZ PAY; seats are confirmed after manual bank verification.
+              </p>
+            </div>
+          </div>
+          <a
+            href={buildAyurveezPayCheckoutUrl({
+              product: AYURVEEZ_PAY_CONFIG.workshopProductId,
+            })}
+            className="inline-flex items-center justify-center gap-2 px-7 py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-sm font-semibold transition-colors shrink-0"
+          >
+            <span>Buy Now — ₹{AYURVEEZ_PAY_CONFIG.workshopPriceInr}</span>
+            <ArrowRight className="w-4 h-4 text-[#D8B45F]" />
+          </a>
         </div>
       </section>
 

@@ -1,14 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  Sparkles,
-  Plus,
-  Trash2,
-  Save,
   CheckCircle2,
   Printer,
   History,
-  AlertTriangle,
   User,
   CalendarDays,
   ChevronDown,
@@ -16,18 +11,24 @@ import {
 } from 'lucide-react';
 import {
   listDoctorPrescriptions,
-  requestAiSuggestion,
   savePrescriptionRecord,
   triggerPrescriptionEmail,
 } from '../lib/firestoreService';
 import {
   isAppointmentConfirmed,
-  stripSampleDraftLabel,
   type Appointment,
   type DoctorPublic,
+  type MedicosPrescriptionSnapshot,
   type MedicineItem,
   type Prescription,
 } from '../lib/types';
+import type { MedicalAnalysisResult } from '../services/geminiMedical';
+import {
+  RaviAssistantView,
+  type MedicosInitialSnapshot,
+  type MedicosPrescriptionActionPayload,
+} from './RaviAssistantView';
+import { PrescriptionPadView } from './PrescriptionPadView';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal';
 
 interface ConsultationViewProps {
@@ -38,7 +39,171 @@ interface ConsultationViewProps {
   onApproved: () => void;
 }
 
-const EMPTY_MED: MedicineItem = { name: '', dose: '', timing: '', duration: '' };
+function buildCompactMedicosSnapshot(
+  payload: MedicosPrescriptionActionPayload
+): MedicosPrescriptionSnapshot {
+  const activeProto =
+    payload.result.ayurvedicAnalysis.acharyaProtocols?.[payload.selectedAcharya];
+  const compactResult: MedicalAnalysisResult = {
+    ...payload.result,
+    ayurvedicAnalysis: {
+      ...payload.result.ayurvedicAnalysis,
+      acharyaProtocols: activeProto
+        ? { [payload.selectedAcharya]: activeProto }
+        : undefined,
+    },
+  };
+
+  return {
+    result: compactResult,
+    patientAddress: payload.patientAddress || '',
+    patientContact: payload.patientContact || '',
+    diseaseInput: payload.diseaseInput || '',
+    selectedAcharya: payload.selectedAcharya || 'charaka',
+    confirmedMedicines: payload.confirmedMedicines || {},
+    confirmedShodhana: payload.confirmedShodhana || {},
+    confirmedInvestigations: payload.confirmedInvestigations || {},
+    confirmedModernMedicines: payload.confirmedModernMedicines || {},
+  };
+}
+
+function mapMedicosPayloadToPrescriptionFields(
+  payload: MedicosPrescriptionActionPayload
+): {
+  diagnosis: string;
+  medicines: MedicineItem[];
+  dietAdvice: string;
+  lifestyleAdvice: string;
+  notes: string;
+  medicosData: string;
+} {
+  const acharyaProto =
+    payload.result.ayurvedicAnalysis.acharyaProtocols?.[payload.selectedAcharya];
+  const allShamana =
+    acharyaProto?.shamanaChikitsa && acharyaProto.shamanaChikitsa.length > 0
+      ? acharyaProto.shamanaChikitsa
+      : payload.result.ayurvedicAnalysis.shamanaChikitsa;
+  const activeShamana = allShamana.filter(
+    (m) => payload.confirmedMedicines[m.medicineName] !== false
+  );
+
+  const medicines: MedicineItem[] = activeShamana.slice(0, 20).map((m) => ({
+    name: m.medicineName.slice(0, 120),
+    dose: (m.dosage || '').slice(0, 80),
+    timing: [m.timing, m.anupana ? `with ${m.anupana}` : '']
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 80),
+    duration: (m.category || 'As directed').slice(0, 80),
+  }));
+
+  const cleanDiagnosis = (
+    payload.result.ayurvedicAnalysis.vyadhiVinischaya ||
+    payload.diseaseInput ||
+    'Clinical Evaluation'
+  )
+    .replace(/\s*[-–—•]?\s*Samprapti Evaluation for[^[\n]*/gi, '')
+    .trim()
+    .slice(0, 400);
+
+  const pathya = payload.result.ayurvedicAnalysis.pathyaApathya?.pathyaAhara || [];
+  const apathya = payload.result.ayurvedicAnalysis.pathyaApathya?.apathyaAhara || [];
+  const vihara = payload.result.ayurvedicAnalysis.pathyaApathya?.viharaRules || [];
+
+  const dietParts = [
+    pathya.length ? `Pathya (Take): ${pathya.slice(0, 6).join('; ')}` : '',
+    apathya.length ? `Apathya (Avoid): ${apathya.slice(0, 6).join('; ')}` : '',
+  ].filter(Boolean);
+
+  const dietAdvice = dietParts.join('\n').slice(0, 1500);
+  const lifestyleAdvice = vihara.slice(0, 6).join('; ').slice(0, 1500);
+
+  const allShodhana =
+    acharyaProto?.shodhanaChikitsa && acharyaProto.shodhanaChikitsa.length > 0
+      ? acharyaProto.shodhanaChikitsa
+      : payload.result.ayurvedicAnalysis.shodhanaChikitsa;
+  const activeShodhana = allShodhana
+    .filter((s) => payload.confirmedShodhana[s.procedure] !== false)
+    .map((s) => s.procedure);
+
+  const activeInvestigations =
+    payload.result.modernMedicineAnalysis.recommendedInvestigations
+      .filter((inv) => {
+        const key = typeof inv === 'string' ? inv : inv.testName;
+        return payload.confirmedInvestigations[key] !== false;
+      })
+      .map((inv) => (typeof inv === 'string' ? inv : inv.testName));
+
+  const noteLines = [
+    `Prakriti: ${payload.patientPrakriti} | Agni: ${payload.patientAgni} | Kostha: ${payload.patientKostha}`,
+    acharyaProto?.acharyaName ? `Protocol Authority: ${acharyaProto.acharyaName}` : '',
+    activeShodhana.length ? `Shodhana / Panchakarma: ${activeShodhana.join(', ')}` : '',
+    activeInvestigations.length
+      ? `Investigations Ordered: ${activeInvestigations.join(', ')}`
+      : '',
+  ].filter(Boolean);
+
+  const snapshot = buildCompactMedicosSnapshot(payload);
+  let medicosData = JSON.stringify(snapshot);
+  if (medicosData.length > 118000) {
+    // Strip heavy optional modern text only if an exceptionally large AI response exceeds Firestore field limit
+    const slimSnapshot: MedicosPrescriptionSnapshot = {
+      ...snapshot,
+      result: {
+        ...payload.result,
+        ayurvedicAnalysis: {
+          ...payload.result.ayurvedicAnalysis,
+          acharyaProtocols: acharyaProto
+            ? { [payload.selectedAcharya]: acharyaProto }
+            : undefined,
+          differentialDiagnosis: [],
+        },
+        modernMedicineAnalysis: {
+          ...payload.result.modernMedicineAnalysis,
+          differentialDiagnosis: [],
+          competingConditions: [],
+        },
+      },
+    };
+    medicosData = JSON.stringify(slimSnapshot);
+  }
+
+  return {
+    diagnosis: cleanDiagnosis || 'Clinical Evaluation',
+    medicines,
+    dietAdvice,
+    lifestyleAdvice,
+    notes: noteLines.join('\n').slice(0, 2500),
+    medicosData: medicosData.length <= 120000 ? medicosData : '',
+  };
+}
+
+function parseInitialSnapshot(rx: Prescription | null): MedicosInitialSnapshot | null {
+  if (!rx?.medicosData) return null;
+  try {
+    const parsed = JSON.parse(rx.medicosData) as MedicosPrescriptionSnapshot;
+    if (!parsed || typeof parsed !== 'object' || !parsed.result) return null;
+    const result = parsed.result as MedicalAnalysisResult;
+    if (!result.ayurvedicAnalysis || !result.modernMedicineAnalysis) return null;
+    return {
+      result,
+      patientAddress: parsed.patientAddress || '',
+      patientContact: parsed.patientContact || '',
+      diseaseInput: parsed.diseaseInput || rx.diagnosis || '',
+      selectedAcharya: parsed.selectedAcharya || rx.selectedAcharya || 'charaka',
+      confirmedMedicines: parsed.confirmedMedicines || {},
+      confirmedShodhana: parsed.confirmedShodhana || {},
+      confirmedInvestigations: parsed.confirmedInvestigations || {},
+      confirmedModernMedicines: parsed.confirmedModernMedicines || {},
+      prakriti: rx.prakriti || 'Vata-Pitta',
+      agni: rx.agni || 'Vishamagni',
+      kostha: rx.kostha || 'Krura Kostha',
+      openPadInitially: rx.status === 'approved',
+    };
+  } catch {
+    return null;
+  }
+}
 
 export const ConsultationView: React.FC<ConsultationViewProps> = ({
   appointment,
@@ -49,15 +214,7 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
 }) => {
   const [loading, setLoading] = useState(true);
   const [existingRx, setExistingRx] = useState<Prescription | null>(null);
-  const [notes, setNotes] = useState('');
-  const [diagnosis, setDiagnosis] = useState('');
-  const [medicines, setMedicines] = useState<MedicineItem[]>([{ ...EMPTY_MED }]);
-  const [dietAdvice, setDietAdvice] = useState('');
-  const [lifestyleAdvice, setLifestyleAdvice] = useState('');
   const [patientMessage, setPatientMessage] = useState('');
-  const [aiDraftUsed, setAiDraftUsed] = useState(false);
-  const [aiBanner, setAiBanner] = useState<{ label: string; disclaimer: string } | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
   const [savingMode, setSavingMode] = useState<'draft' | 'approved' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -77,12 +234,6 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         const match = list.find((rx) => rx.appointmentId === appointment.appointmentId) || null;
         if (match) {
           setExistingRx(match);
-          setNotes(match.notes || '');
-          setDiagnosis(match.diagnosis || '');
-          setMedicines(match.medicines.length > 0 ? match.medicines : [{ ...EMPTY_MED }]);
-          setDietAdvice(match.dietAdvice || '');
-          setLifestyleAdvice(match.lifestyleAdvice || '');
-          setAiDraftUsed(Boolean(match.aiDraftUsed));
         }
       })
       .catch(() => {
@@ -97,60 +248,36 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   }, [doctor.doctorId, appointment.appointmentId]);
 
   const isApproved = existingRx?.status === 'approved';
+  const initialSnapshot = useMemo(() => parseInitialSnapshot(existingRx), [existingRx]);
 
-  const handleAiSuggest = async () => {
-    setError(null);
-    setNotice(null);
-    setAiLoading(true);
-    try {
-      const draft = await requestAiSuggestion({
-        patientAge: appointment.patientAge,
-        patientGender: appointment.patientGender,
-        symptoms: appointment.symptoms,
-        medicalHistory: appointment.medicalHistory || '',
-        doctorNotes: notes,
-      });
-      setDiagnosis(stripSampleDraftLabel(draft.suggestedDiagnosis || '') || diagnosis);
-      setNotes((prev) =>
-        prev.trim()
-          ? `${prev.trim()}\n\n${draft.suggestedNotes}`
-          : draft.suggestedNotes || ''
-      );
-      setMedicines(draft.medicines.length > 0 ? draft.medicines : [{ ...EMPTY_MED }]);
-      setDietAdvice(draft.dietAdvice || '');
-      setLifestyleAdvice(draft.lifestyleAdvice || '');
-      setAiDraftUsed(true);
-      setAiBanner({
-        label: draft.label || 'SAMPLE AI DRAFT — Doctor review required',
-        disclaimer:
-          draft.disclaimer ||
-          'Sample placeholder data only. Nothing is saved or shown to the patient until you approve.',
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not fetch sample AI suggestion.');
-    } finally {
-      setAiLoading(false);
-    }
-  };
+  const doctorInfo = useMemo(
+    () => ({
+      name: doctor.name,
+      degree: doctor.degree,
+      regNumber: doctor.registrationNumber,
+      clinicName: appointment.clinicName || doctor.clinics[0]?.name || '',
+      clinicAddress: appointment.clinicAddress || doctor.clinics[0]?.address || '',
+      clinicPhone: appointment.clinicPhone || doctor.clinics[0]?.phone || '',
+    }),
+    [doctor, appointment]
+  );
 
-  const updateMed = (index: number, field: keyof MedicineItem, value: string) => {
-    setMedicines((prev) =>
-      prev.map((m, i) => (i === index ? { ...m, [field]: value } : m))
-    );
-  };
-
-  const handleSave = async (status: 'draft' | 'approved') => {
+  const handleMedicosSave = async (
+    payload: MedicosPrescriptionActionPayload,
+    status: 'draft' | 'approved'
+  ) => {
     setError(null);
     setNotice(null);
 
-    if (status === 'approved' && !diagnosis.trim()) {
-      setError('Please enter a diagnosis before approving and sending to the patient.');
+    const mapped = mapMedicosPayloadToPrescriptionFields(payload);
+
+    if (status === 'approved' && !mapped.diagnosis.trim()) {
+      setError('Please select or enter a diagnosis before approving and sending to the patient.');
       return;
     }
 
-    const filledMeds = medicines.filter((m) => m.name.trim());
-    if (status === 'approved' && filledMeds.length === 0) {
-      setError('Please add at least one medicine before approving the prescription.');
+    if (status === 'approved' && mapped.medicines.length === 0) {
+      setError('Please keep at least one medicine ticked before approving the prescription.');
       return;
     }
 
@@ -160,19 +287,24 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         existingId: existingRx?.prescriptionId,
         appointment,
         doctor,
-        notes,
-        diagnosis: diagnosis.trim() || 'Draft Consultation Note',
-        medicines: filledMeds,
-        dietAdvice,
-        lifestyleAdvice,
-        aiDraftUsed,
+        notes: mapped.notes,
+        diagnosis: mapped.diagnosis,
+        medicines: mapped.medicines,
+        dietAdvice: mapped.dietAdvice,
+        lifestyleAdvice: mapped.lifestyleAdvice,
+        aiDraftUsed: true,
+        prakriti: payload.patientPrakriti,
+        agni: payload.patientAgni,
+        kostha: payload.patientKostha,
+        selectedAcharya: payload.selectedAcharya,
+        medicosData: mapped.medicosData,
         status,
       });
       setExistingRx(saved);
+
       if (status === 'draft') {
         setNotice('Draft saved privately. It is not visible to the patient yet.');
       } else {
-        setAiBanner(null);
         onApproved();
         const recipient = (appointment.patientEmail || '').trim();
         if (!recipient) {
@@ -203,49 +335,9 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
     }
   };
 
-  const openPrintPreview = () => {
-    const preview: Prescription = existingRx
-      ? {
-          ...existingRx,
-          notes,
-          diagnosis: diagnosis || existingRx.diagnosis,
-          medicines: medicines.filter((m) => m.name.trim()),
-          dietAdvice,
-          lifestyleAdvice,
-        }
-      : {
-          prescriptionId: 'PREVIEW-UNSAVED',
-          appointmentId: appointment.appointmentId,
-          doctorId: doctor.doctorId,
-          doctorName: doctor.name,
-          doctorDegree: doctor.degree,
-          doctorRegNumber: doctor.registrationNumber,
-          doctorStateCouncil: doctor.stateCouncil,
-          clinicName: appointment.clinicName || doctor.clinics[0]?.name || '',
-          clinicAddress: appointment.clinicAddress || doctor.clinics[0]?.address || '',
-          clinicPhone: appointment.clinicPhone || doctor.clinics[0]?.phone || '',
-          patientId: appointment.patientId,
-          patientName: appointment.patientName,
-          patientAge: appointment.patientAge,
-          patientGender: appointment.patientGender,
-          date: appointment.date,
-          notes,
-          diagnosis: diagnosis || 'Draft Diagnosis',
-          medicines: medicines.filter((m) => m.name.trim()),
-          dietAdvice,
-          lifestyleAdvice,
-          aiDraftUsed,
-          status: 'draft',
-        };
-    setPrintRx(preview);
-  };
-
-  const inputCls =
-    'w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-sm text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/50 focus:border-[#0D3B2E] disabled:opacity-70 disabled:bg-[#F2EBD9]/50';
-
   if (loading) {
     return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-4">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-4">
         <div className="h-10 w-40 rounded-xl bg-[#F2EBD9] animate-pulse" />
         <div className="h-44 rounded-2xl bg-[#F2EBD9] animate-pulse border border-[#E4D9BE]" />
         <div className="h-72 rounded-2xl bg-[#F2EBD9] animate-pulse border border-[#E4D9BE]" />
@@ -274,7 +366,7 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       {/* Header & Back */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -290,18 +382,24 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             Consultation &amp; Prescription
           </h1>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#9E7420]">
-            {isApproved ? 'Approved & visible to patient' : existingRx ? 'Draft (private)' : 'New consultation'}
+            {isApproved
+              ? 'Approved & visible to patient'
+              : existingRx
+                ? 'Draft (private)'
+                : 'Medicos Assistant Checkup'}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openPrintPreview}
-          className="self-start inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] hover:bg-[#0D3B2E]/5 text-xs font-semibold cursor-pointer"
-        >
-          <Printer className="w-4 h-4" />
-          <span>{existingRx ? 'Print / PDF' : 'Preview PDF'}</span>
-        </button>
+        {existingRx && (
+          <button
+            type="button"
+            onClick={() => setPrintRx(existingRx)}
+            className="self-start inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] hover:bg-[#0D3B2E]/5 text-xs font-semibold cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Print / Download PDF</span>
+          </button>
+        )}
       </div>
 
       {/* Patient Details Card */}
@@ -339,7 +437,7 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#FAF6EE]/15 text-sm">
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#D8B45F]">
-              Symptoms
+              Chief complaint and duration
             </div>
             <p className="mt-1 text-[#FAF6EE]/95 leading-relaxed">{appointment.symptoms}</p>
           </div>
@@ -394,6 +492,22 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         )}
       </section>
 
+      {/* Optional Personal Email Message */}
+      {!isApproved && (
+        <section className="p-4 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] flex flex-col sm:flex-row sm:items-center gap-3">
+          <label className="text-xs font-semibold text-[#0D3B2E] shrink-0">
+            Email note for patient (optional)
+          </label>
+          <input
+            type="text"
+            value={patientMessage}
+            onChange={(e) => setPatientMessage(e.target.value)}
+            placeholder={`Sent to ${appointment.patientEmail || 'patient'} with the approved prescription...`}
+            className="flex-1 px-3.5 py-2 rounded-xl bg-white border border-[#E4D9BE] text-sm text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/50 focus:border-[#0D3B2E]"
+          />
+        </section>
+      )}
+
       {/* Status & Error Banners */}
       {error && (
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800">
@@ -407,240 +521,91 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         </div>
       )}
 
-      {/* Sample AI Draft Banner */}
-      {aiBanner && (
-        <div className="p-4 rounded-2xl bg-[#FDF4DF] border-2 border-[#C49A3B] text-[#5E440C] space-y-1">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
-            <AlertTriangle className="w-4 h-4 text-[#9E7420] shrink-0" />
-            <span>{aiBanner.label}</span>
-          </div>
-          <p className="text-xs leading-relaxed">
-            {aiBanner.disclaimer} Nothing is saved or shown to the patient until you review, edit as needed, and click <strong>Approve &amp; Send to Patient</strong>.
-          </p>
-        </div>
-      )}
-
-      {/* Prescription Form */}
-      <section className="p-6 sm:p-8 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E4D9BE]">
-          <div>
-            <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">
-              Clinical Prescription
-            </h2>
-            <p className="text-xs text-[#4A645B]">
-              Edit every field freely before approving.
-            </p>
-          </div>
-          {!isApproved && (
-            <button
-              type="button"
-              disabled={aiLoading}
-              onClick={() => void handleAiSuggest()}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-sm font-semibold cursor-pointer disabled:opacity-60 transition-colors"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>{aiLoading ? 'Loading sample...' : 'AI Suggest'}</span>
-            </button>
-          )}
-        </div>
-
-        {/* Diagnosis & Notes */}
+      {/* Approved Read-only Prescription Pad View */}
+      {isApproved && existingRx && initialSnapshot ? (
         <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#355248] mb-1.5">
-              Diagnosis (Nidana)
-            </label>
-            <input
-              type="text"
-              disabled={isApproved}
-              value={diagnosis}
-              onChange={(e) => setDiagnosis(e.target.value)}
-              placeholder="e.g., Amlapitta (Hyperacidity) / Vata-Pitta imbalance"
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#355248] mb-1.5">
-              Clinical Notes
-            </label>
-            <textarea
-              rows={3}
-              disabled={isApproved}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Observations, Agni/Koshtha/Prakriti notes, follow-up instructions..."
-              className={inputCls}
-            />
-          </div>
-        </div>
-
-        {/* Medicines */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-semibold uppercase tracking-wider text-[#355248]">
-              Medicines (Name, Dose, Timing, Duration)
-            </label>
-            {!isApproved && (
-              <button
-                type="button"
-                onClick={() => setMedicines((prev) => [...prev, { ...EMPTY_MED }])}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0D3B2E] hover:text-[#1B6650] cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add medicine</span>
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-3">
-            {medicines.map((med, idx) => (
-              <div
-                key={idx}
-                className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-2.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#9E7420] tabular-nums">
-                    Medicine {idx + 1}
-                  </span>
-                  {!isApproved && medicines.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setMedicines((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      aria-label={`Remove medicine ${idx + 1}`}
-                      className="text-rose-700 hover:text-rose-900 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    disabled={isApproved}
-                    value={med.name}
-                    onChange={(e) => updateMed(idx, 'name', e.target.value)}
-                    placeholder="Medicine name (e.g., Avipattikar Churna)"
-                    className={inputCls}
-                  />
-                  <input
-                    disabled={isApproved}
-                    value={med.dose}
-                    onChange={(e) => updateMed(idx, 'dose', e.target.value)}
-                    placeholder="Dose (e.g., 1 tsp / 2 tablets)"
-                    className={inputCls}
-                  />
-                  <input
-                    disabled={isApproved}
-                    value={med.timing}
-                    onChange={(e) => updateMed(idx, 'timing', e.target.value)}
-                    placeholder="Timing (e.g., Before meals with warm water)"
-                    className={inputCls}
-                  />
-                  <input
-                    disabled={isApproved}
-                    value={med.duration}
-                    onChange={(e) => updateMed(idx, 'duration', e.target.value)}
-                    placeholder="Duration (e.g., 14 days)"
-                    className={inputCls}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Diet & Lifestyle Advice */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#355248] mb-1.5">
-              Diet Advice (Pathya)
-            </label>
-            <textarea
-              rows={3}
-              disabled={isApproved}
-              value={dietAdvice}
-              onChange={(e) => setDietAdvice(e.target.value)}
-              placeholder="Warm cooked meals, avoid spicy/sour late dinners..."
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#355248] mb-1.5">
-              Lifestyle Advice (Vihara)
-            </label>
-            <textarea
-              rows={3}
-              disabled={isApproved}
-              value={lifestyleAdvice}
-              onChange={(e) => setLifestyleAdvice(e.target.value)}
-              placeholder="Sleep schedule, gentle walk, pranayama..."
-              className={inputCls}
-            />
-          </div>
-        </div>
-
-        {/* Optional Email Message to Patient */}
-        {!isApproved && (
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#355248] mb-1.5">
-              Personal Message for Patient Email (Optional)
-            </label>
-            <textarea
-              rows={2}
-              value={patientMessage}
-              onChange={(e) => setPatientMessage(e.target.value)}
-              placeholder="e.g., Wishing you a speedy recovery. Please take medicines with warm water and share an update after 7 days."
-              maxLength={1000}
-              className={inputCls}
-            />
-            <p className="text-[11px] text-[#4A645B] mt-1">
-              Sent along with a direct link to view and download the prescription. Leave blank to send a standard warm message.
-            </p>
-          </div>
-        )}
-
-        {/* Action Buttons */}
-        {isApproved ? (
-          <div className="pt-4 border-t border-[#E4D9BE] flex flex-wrap items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#1B6650]">
-              <CheckCircle2 className="w-5 h-5" />
-              Approved &amp; shared with {appointment.patientName}
+          <div className="p-4 rounded-2xl bg-[#E3EFEA] border border-[#1B6650]/30 text-sm text-[#0D3B2E] flex flex-wrap items-center justify-between gap-3">
+            <span className="font-medium">
+              This prescription is approved and visible in {appointment.patientName}&apos;s portal.
             </span>
             <button
               type="button"
-              onClick={openPrintPreview}
-              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-sm font-semibold cursor-pointer hover:bg-[#134E3C]"
+              onClick={() => setPrintRx(existingRx)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
             >
-              <Printer className="w-4 h-4 text-[#D8B45F]" />
+              <Printer className="w-3.5 h-3.5" />
               <span>Print / Save PDF</span>
             </button>
           </div>
-        ) : (
-          <div className="pt-4 border-t border-[#E4D9BE] flex flex-col sm:flex-row gap-3 sm:justify-end">
+          <PrescriptionPadView
+            result={initialSnapshot.result}
+            patientName={existingRx.patientName}
+            patientAddress={initialSnapshot.patientAddress || ''}
+            patientContact={initialSnapshot.patientContact || appointment.patientMobile || ''}
+            patientAge={existingRx.patientAge}
+            patientGender={existingRx.patientGender}
+            patientPrakriti={initialSnapshot.prakriti || existingRx.prakriti || 'Vata-Pitta'}
+            patientAgni={initialSnapshot.agni || existingRx.agni || 'Vishamagni'}
+            patientKostha={initialSnapshot.kostha || existingRx.kostha || 'Krura Kostha'}
+            diseaseInput={initialSnapshot.diseaseInput}
+            confirmedMedicines={initialSnapshot.confirmedMedicines}
+            confirmedShodhana={initialSnapshot.confirmedShodhana}
+            confirmedInvestigations={initialSnapshot.confirmedInvestigations}
+            confirmedModernMedicines={initialSnapshot.confirmedModernMedicines}
+            selectedAcharya={initialSnapshot.selectedAcharya}
+            onBack={onBack}
+            backLabel="Back to queue"
+            dateOverride={existingRx.date}
+            doctorInfo={doctorInfo}
+            customFooterNote="Official Ayurvedic teleconsultation prescription verified and approved by the consulting physician. In case of emergency, please visit the nearest hospital."
+            isEmbedded
+          />
+        </div>
+      ) : isApproved && existingRx ? (
+        <div className="p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">
+                {existingRx.diagnosis}
+              </h2>
+              <p className="text-xs text-[#4A645B] mt-0.5">
+                Approved prescription · {existingRx.medicines.length} medicine(s)
+              </p>
+            </div>
             <button
               type="button"
-              disabled={savingMode !== null}
-              onClick={() => void handleSave('draft')}
-              className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] hover:bg-[#0D3B2E]/5 text-sm font-semibold cursor-pointer disabled:opacity-60"
+              onClick={() => setPrintRx(existingRx)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
             >
-              <Save className="w-4 h-4" />
-              <span>{savingMode === 'draft' ? 'Saving...' : 'Save Draft'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={savingMode !== null}
-              onClick={() => void handleSave('approved')}
-              className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-sm font-semibold cursor-pointer disabled:opacity-60"
-            >
-              <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
-              <span>
-                {savingMode === 'approved' ? 'Approving...' : 'Approve & Send to Patient'}
-              </span>
+              <Printer className="w-4 h-4 text-[#D8B45F]" />
+              <span>View / Print Prescription Pad</span>
             </button>
           </div>
-        )}
-      </section>
+        </div>
+      ) : (
+        /* Full Exact Medicos Assistant Clinical Checkup Flow */
+        <RaviAssistantView
+          key={appointment.appointmentId}
+          initialPatient={{
+            name: appointment.patientName,
+            contact: appointment.patientMobile || appointment.whatsappNumber || '',
+            age: appointment.patientAge,
+            gender: appointment.patientGender,
+            symptoms: appointment.symptoms,
+            notes: appointment.medicalHistory || '',
+          }}
+          initialSnapshot={initialSnapshot}
+          doctorInfo={doctorInfo}
+          dateOverride={appointment.date}
+          customFooterNote="Official Ayurvedic teleconsultation prescription verified and approved by the consulting physician. In case of emergency, please visit the nearest hospital."
+          onSaveDraftPrescription={(p) => handleMedicosSave(p, 'draft')}
+          saveDraftBusy={savingMode === 'draft'}
+          onApprovePrescription={(p) => handleMedicosSave(p, 'approved')}
+          approveBusy={savingMode === 'approved'}
+          approveLabel="Approve & Send to Patient"
+          hideHeading
+        />
+      )}
 
       {printRx && (
         <PrescriptionPrintModal prescription={printRx} onClose={() => setPrintRx(null)} />

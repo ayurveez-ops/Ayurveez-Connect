@@ -134,14 +134,39 @@ service cloud.firestore {
 
     function isValidPlatformSettings(data) {
       return data.keys().hasAll(['platformFeePct', 'updatedAt']) &&
-        data.keys().hasOnly(['platformFeePct', 'upiId', 'accountName', 'bankName', 'accountNumber', 'ifscCode', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'platformFeePct', 'upiId', 'accountName', 'bankName', 'accountNumber', 'ifscCode',
+          'businessName', 'businessSlug', 'websiteUrl', 'supportEmail', 'gatewayBaseUrl',
+          'verificationMode', 'updatedBy', 'updatedAt'
+        ]) &&
         data.platformFeePct is number && data.platformFeePct >= 0 && data.platformFeePct <= 50 &&
         isOptString(data, 'upiId', 100) &&
         isOptString(data, 'accountName', 120) &&
         isOptString(data, 'bankName', 120) &&
         isOptString(data, 'accountNumber', 40) &&
         isOptString(data, 'ifscCode', 20) &&
+        isOptString(data, 'businessName', 120) &&
+        (!('businessSlug' in data) || data.businessSlug == 'ayurveez-connect') &&
+        isOptString(data, 'websiteUrl', 240) &&
+        isOptString(data, 'supportEmail', 200) &&
+        isOptString(data, 'gatewayBaseUrl', 240) &&
+        (!('verificationMode' in data) || data.verificationMode == 'manual_bank') &&
         isOptString(data, 'updatedBy', 200) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogProduct(data, productId) {
+      return data.keys().hasAll(['productId', 'businessSlug', 'title', 'category', 'priceInr', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['productId', 'businessSlug', 'title', 'description', 'category', 'priceInr', 'active', 'createdAt', 'updatedAt']) &&
+        data.productId is string && data.productId == productId &&
+        productId.size() >= 2 && productId.size() <= 80 && productId.matches('^[a-zA-Z0-9_-]+$') &&
+        data.businessSlug == 'ayurveez-connect' &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        isOptString(data, 'description', 600) &&
+        data.category in ['workshop', 'consultation', 'package', 'other'] &&
+        data.priceInr is number && data.priceInr >= 1 && data.priceInr <= 500000 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -227,7 +252,7 @@ service cloud.firestore {
 
     function isValidPrescription(data, prescriptionId) {
       return data.keys().hasAll(['prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date', 'diagnosis', 'medicines', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'doctorStateCouncil', 'clinicName', 'clinicAddress', 'clinicPhone', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date', 'notes', 'diagnosis', 'medicines', 'dietAdvice', 'lifestyleAdvice', 'aiDraftUsed', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'doctorStateCouncil', 'clinicName', 'clinicAddress', 'clinicPhone', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date', 'notes', 'diagnosis', 'medicines', 'dietAdvice', 'lifestyleAdvice', 'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData', 'status', 'createdAt', 'updatedAt']) &&
         data.prescriptionId == prescriptionId &&
         isValidId(data.appointmentId) &&
         isValidId(data.doctorId) &&
@@ -250,6 +275,11 @@ service cloud.firestore {
         isOptString(data, 'dietAdvice', 1500) &&
         isOptString(data, 'lifestyleAdvice', 1500) &&
         (!('aiDraftUsed' in data) || data.aiDraftUsed is bool) &&
+        isOptString(data, 'prakriti', 120) &&
+        isOptString(data, 'agni', 80) &&
+        isOptString(data, 'kostha', 80) &&
+        isOptString(data, 'selectedAcharya', 60) &&
+        isOptString(data, 'medicosData', 120000) &&
         data.status in ['draft', 'approved'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -277,6 +307,37 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
 
       allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /catalog_products/{productId} (Ayurveez Connect catalog)
+    // Strictly scoped to businessSlug == 'ayurveez-connect'; admin-only writes.
+    // -------------------------------------------------------------------------
+    match /catalog_products/{productId} {
+      allow get: if isValidId(productId) && (
+        existing().active == true || isAdmin()
+      );
+      allow list: if (resource.data.businessSlug == 'ayurveez-connect' && resource.data.active == true) ||
+        isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(productId) &&
+        isValidCatalogProduct(incoming(), productId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(productId) &&
+        isValidCatalogProduct(incoming(), productId) &&
+        incoming().productId == existing().productId &&
+        incoming().businessSlug == existing().businessSlug &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'category', 'priceInr', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(productId);
     }
 
     // -------------------------------------------------------------------------
@@ -579,7 +640,8 @@ service cloud.firestore {
             isApprovedDoctor(request.auth.uid) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'notes', 'diagnosis', 'medicines', 'dietAdvice', 'lifestyleAdvice',
-              'aiDraftUsed', 'status', 'clinicName', 'clinicAddress', 'clinicPhone', 'updatedAt'
+              'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData',
+              'status', 'clinicName', 'clinicAddress', 'clinicPhone', 'updatedAt'
             ])
           )
         );

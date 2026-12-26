@@ -7,7 +7,7 @@ import { HomePage } from './components/HomePage';
 import { FindDoctorView } from './components/FindDoctorView';
 import { DoctorRegistrationView } from './components/DoctorRegistrationView';
 import { AdminDashboardView } from './components/AdminDashboardView';
-import { AdminPaymentsView } from './components/AdminPaymentsView';
+import { AdminGatewayConsole } from './components/AdminGatewayConsole';
 import { DoctorBookingPage } from './components/DoctorBookingPage';
 import { DoctorDashboardView } from './components/DoctorDashboardView';
 import { ConsultationView } from './components/ConsultationView';
@@ -47,6 +47,11 @@ function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute 
   if (hashRxMatch && hashRxMatch[1]) {
     return { view: 'view_prescription', prescriptionId: hashRxMatch[1] };
   }
+  if (pathname === '/find-doctor') return { view: 'find_doctor' };
+  if (pathname === '/join-doctor') return { view: 'join_doctor' };
+  if (pathname === '/my-appointments') return { view: 'my_appointments' };
+  if (pathname === '/my-prescriptions') return { view: 'my_prescriptions' };
+  if (pathname === '/profile') return { view: 'profile' };
   if (pathname === '/privacy') return { view: 'privacy' };
   if (pathname === '/terms') return { view: 'terms' };
   return { view: 'home' };
@@ -55,6 +60,11 @@ function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute 
 function pathForRoute(route: AppRoute): string {
   if (route.view === 'doctor_profile') return `/dr/${route.slug}`;
   if (route.view === 'view_prescription') return `/rx/${encodeURIComponent(route.prescriptionId)}`;
+  if (route.view === 'find_doctor') return '/find-doctor';
+  if (route.view === 'join_doctor') return '/join-doctor';
+  if (route.view === 'my_appointments') return '/my-appointments';
+  if (route.view === 'my_prescriptions') return '/my-prescriptions';
+  if (route.view === 'profile') return '/profile';
   if (route.view === 'privacy') return '/privacy';
   if (route.view === 'terms') return '/terms';
   return '/';
@@ -101,7 +111,7 @@ const AppShell: React.FC = () => {
     const isFreshLogin = !prevUidRef.current && currentUid;
     if (currentUid && role === 'admin') {
       if (isFreshLogin && (route.view === 'home' || route.view === 'join_doctor' || route.view === 'find_doctor')) {
-        navigate({ view: 'admin_pending' });
+        navigate({ view: 'admin_dashboard', tab: 'overview' });
       }
       prevUidRef.current = currentUid;
     } else if (!currentUid) {
@@ -325,19 +335,27 @@ const AppShell: React.FC = () => {
           />
         );
 
-      case 'admin_payments':
+      case 'admin_dashboard':
         if (!user) {
           return requireSignInPrompt(
             'Admin sign-in required',
-            'Sign in with the ayurveez@gmail.com Google account to verify payments.'
+            'Sign in with the ayurveez@gmail.com Google account to open the Dashboard.'
           );
         }
         if (role !== 'admin') {
           return renderUnauthorized(
-            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access payment verification.'
+            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access the Dashboard.'
           );
         }
-        return <AdminPaymentsView />;
+        return (
+          <AdminGatewayConsole
+            activeTab={route.tab || 'overview'}
+            onChangeTab={(tab) => navigate({ view: 'admin_dashboard', tab })}
+            onOpenDoctors={() => navigate({ view: 'admin_all' })}
+            onOpenPendingDoctors={() => navigate({ view: 'admin_pending' })}
+            onOpenPatients={() => navigate({ view: 'admin_patients' })}
+          />
+        );
 
       case 'admin_pending':
       case 'admin_all':
@@ -372,7 +390,7 @@ const AppShell: React.FC = () => {
                       : 'admin_all',
               })
             }
-            onOpenPayments={() => navigate({ view: 'admin_payments' })}
+            onOpenPayments={() => navigate({ view: 'admin_dashboard', tab: 'overview' })}
           />
         );
 

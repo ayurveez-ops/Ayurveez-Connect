@@ -93,18 +93,42 @@
     },
     "PlatformSettings": {
       "title": "PlatformSettings",
-      "description": "Global platform fee configuration editable only by admin.",
+      "description": "Ayurveez Connect merchant payment, bank, and gateway configuration editable only by admin.",
       "type": "object",
       "properties": {
         "platformFeePct": { "type": "number" },
         "upiId": { "type": "string", "maxLength": 100 },
+        "accountName": { "type": "string", "maxLength": 120 },
         "bankName": { "type": "string", "maxLength": 120 },
         "accountNumber": { "type": "string", "maxLength": 40 },
         "ifscCode": { "type": "string", "maxLength": 20 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "businessSlug": { "type": "string", "maxLength": 60, "pattern": "^ayurveez-connect$" },
+        "websiteUrl": { "type": "string", "maxLength": 240 },
+        "supportEmail": { "type": "string", "maxLength": 200 },
+        "gatewayBaseUrl": { "type": "string", "maxLength": 240 },
+        "verificationMode": { "type": "string", "enum": ["manual_bank"] },
         "updatedBy": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["platformFeePct", "updatedAt"]
+    },
+    "CatalogProduct": {
+      "title": "CatalogProduct",
+      "description": "Ayurveez Connect merchant catalog item managed inside the embedded Payment Gateway.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessSlug": { "type": "string", "enum": ["ayurveez-connect"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "enum": ["workshop", "consultation", "package", "other"] },
+        "priceInr": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "businessSlug", "title", "category", "priceInr", "active", "createdAt", "updatedAt"]
     },
     "AmountLock": {
       "title": "AmountLock",
@@ -206,6 +230,11 @@
         "dietAdvice": { "type": "string", "maxLength": 1500 },
         "lifestyleAdvice": { "type": "string", "maxLength": 1500 },
         "aiDraftUsed": { "type": "boolean" },
+        "prakriti": { "type": "string", "maxLength": 120 },
+        "agni": { "type": "string", "maxLength": 80 },
+        "kostha": { "type": "string", "maxLength": 80 },
+        "selectedAcharya": { "type": "string", "maxLength": 60 },
+        "medicosData": { "type": "string", "maxLength": 120000 },
         "status": { "type": "string", "enum": ["draft", "approved"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -224,7 +253,8 @@
   },
   "firestore": {
     "/admins/{uid}": { "schema": { "$ref": "AdminRecord" }, "description": "Trusted admin allowlist (client writes denied)." },
-    "/settings/{settingId}": { "schema": { "$ref": "PlatformSettings" }, "description": "Global platform fee percentage (admin write, public read for /settings/platform)." },
+    "/settings/{settingId}": { "schema": { "$ref": "PlatformSettings" }, "description": "Ayurveez Connect merchant settings (admin write, public read for /settings/platform)." },
+    "/catalog_products/{productId}": { "schema": { "$ref": "CatalogProduct" }, "description": "Ayurveez Connect catalog products and services (admin write, public read for active items)." },
     "/users/{uid}": { "schema": { "$ref": "User" }, "description": "Private user account and role record." },
     "/doctors/{doctorId}": { "schema": { "$ref": "DoctorPublic" }, "description": "Public doctor directory profile (only approved doctors listed publicly)." },
     "/doctor_private/{doctorId}": { "schema": { "$ref": "DoctorPrivate" }, "description": "Doctor private contact, home address, and certificate (doctor and admin only)." },

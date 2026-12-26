@@ -1,6 +1,20 @@
 import { CLINICAL_DISEASE_PRESETS } from '../data/clinicalDiseasePresets';
 import { getAcharyaProtocols, type AcharyaClinicalProtocol } from '../data/acharyaProtocols';
 import { getModernPharmacologyForDisease } from '../data/modernPharmacotherapyData';
+import { auth } from '../lib/firebase';
+
+const getAuthHeaders = async (): Promise<Record<string, string>> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Allow fallback handling below if token retrieval fails
+  }
+  return headers;
+};
 
 export interface MedicalCaseQuery {
   patientAge?: number | string;
@@ -1243,9 +1257,10 @@ IMPORTANT:
 2. In recommendedInvestigations, set "isMandatory": true ONLY when an investigation is strictly necessary/mandatory to confirm diagnosis or rule out danger (do NOT mark all tests as mandatory). Always explain WHY each investigation is done in diagnosticPurpose.
 Return ONLY raw valid JSON.`;
 
+    const medicalHeaders = await getAuthHeaders();
     const apiRes = await fetch('/api/gemini/medical', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: medicalHeaders,
       body: JSON.stringify({ prompt }),
     });
 
@@ -1803,9 +1818,10 @@ export const searchShlokasWithAI = async (
 ): Promise<AIShlokaSearchResult> => {
   const cleanQuery = query.trim() || 'Jwara / General Vyadhi';
   try {
+    const shlokaHeaders = await getAuthHeaders();
     const res = await fetch('/api/gemini/shloka-search', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: shlokaHeaders,
       body: JSON.stringify({ query: cleanQuery, acharya }),
     });
 

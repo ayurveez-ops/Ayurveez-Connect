@@ -22,6 +22,7 @@ const AMOUNT_LOCK_TTL_SEC = 48 * 60 * 60; // 48 hours
 const YOUPI_EVENT_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
 const WEBHOOK_DELIVERY_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
 const WELCOME_DEDUPE_TTL_SEC = 365 * 24 * 60 * 60; // 1 year
+const YOUPI_EVENT_INDEX_KEY = 'avz:youpi:events:index';
 
 let cachedClient: Redis | null = null;
 
@@ -155,9 +156,43 @@ export async function saveYoupiEvent(event: YoupiPaymentEvent): Promise<void> {
   const key = youpiEventKey(event.bookingId);
   if (redis) {
     await redis.set(key, event, { ex: YOUPI_EVENT_TTL_SEC });
+    await redis.zadd(YOUPI_EVENT_INDEX_KEY, {
+      score: event.updatedAtMs || Date.now(),
+      member: event.bookingId,
+    });
     return;
   }
   devYoupiEvents.set(key, event);
+}
+
+export async function listYoupiEvents(limitCount = 100): Promise<YoupiPaymentEvent[]> {
+  const safeLimit = Math.max(1, Math.min(200, Math.round(limitCount)));
+  const redis = ensureStoreAvailable();
+  if (redis) {
+    const ids = await redis.zrange<string[]>(YOUPI_EVENT_INDEX_KEY, 0, safeLimit - 1, {
+      rev: true,
+    });
+    if (!ids || ids.length === 0) return [];
+    const keys = ids.map((id) => youpiEventKey(id));
+    const values = await redis.mget<(YoupiPaymentEvent | string | null)[]>(...keys);
+    const out: YoupiPaymentEvent[] = [];
+    for (const val of values) {
+      if (!val) continue;
+      if (typeof val === 'string') {
+        try {
+          out.push(JSON.parse(val) as YoupiPaymentEvent);
+        } catch {
+          // ignore malformed entry
+        }
+      } else {
+        out.push(val);
+      }
+    }
+    return out.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+  }
+  return Array.from(devYoupiEvents.values())
+    .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))
+    .slice(0, safeLimit);
 }
 
 export async function getYoupiEvent(bookingId: string): Promise<YoupiPaymentEvent | null> {

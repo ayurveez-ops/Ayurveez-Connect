@@ -5,23 +5,29 @@ import { fileURLToPath } from 'url';
 import {
   handleAdminSendPaymentEmail,
   handleAiSuggest,
+  handleGatewaySync,
   handlePaymentQuote,
   handleSendPrescriptionEmail,
   handleSendWelcomeEmail,
   handleVerifyPaymentQuote,
   handleYoupiCreatePayment,
   handleYoupiGetPayment,
+  handleYoupiListEvents,
   handleYoupiStatus,
   handleYoupiWebhook,
-} from './server/lib/handlers.js';
-import type { ApiRequest, ApiResponse } from './server/lib/http.js';
+} from './server/lib/handlers.ts';
+import {
+  handleGeminiMedical,
+  handleGeminiShlokaSearch,
+} from './server/lib/geminiRoutes.ts';
+import type { ApiRequest, ApiResponse } from './server/lib/http.ts';
 
-export { getAiSuggestion } from './server/lib/aiSuggest.js';
+export { getAiSuggestion } from './server/lib/aiSuggest.ts';
 export {
   sendPaymentStatusEmail,
   sendPrescriptionEmail,
   sendWelcomeEmail,
-} from './server/lib/email.js';
+} from './server/lib/email.ts';
 
 dotenv.config();
 
@@ -52,9 +58,11 @@ async function startServer() {
     };
 
   app.get('/api/youpi/status', mount(handleYoupiStatus));
+  app.get('/api/youpi/events', mount(handleYoupiListEvents));
   app.post('/api/youpi/create-payment', mount(handleYoupiCreatePayment));
   app.post('/api/youpi/webhook', mount(handleYoupiWebhook));
   app.get('/api/youpi/payment/:bookingId', mount(handleYoupiGetPayment));
+  app.post('/api/gateway/sync', mount(handleGatewaySync));
 
   app.post('/api/payment-quote', mount(handlePaymentQuote));
   app.post('/api/verify-payment-quote', mount(handleVerifyPaymentQuote));
@@ -62,6 +70,8 @@ async function startServer() {
   app.post('/api/send-welcome-email', mount(handleSendWelcomeEmail));
   app.post('/api/send-prescription-email', mount(handleSendPrescriptionEmail));
   app.post('/api/ai-suggest', mount(handleAiSuggest));
+  app.post('/api/gemini/medical', mount(handleGeminiMedical));
+  app.post('/api/gemini/shloka-search', mount(handleGeminiShlokaSearch));
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

@@ -32,9 +32,53 @@ import {
 } from '../services/geminiMedical';
 import { CLINICAL_DISEASE_PRESETS } from '../data/clinicalDiseasePresets';
 import { PrakritiAssessmentModal, type PrakritiAssessmentResult } from './PrakritiAssessmentModal';
-import { PrescriptionPadView } from './PrescriptionPadView';
+import { PrescriptionPadView, type PrescriptionDoctorInfo } from './PrescriptionPadView';
 import { DifferentialDiagnosisModal } from './DifferentialDiagnosisModal';
 import type { SavedPrescriptionRecord } from '../utils/prescriptionArchive';
+
+export interface MedicosInitialPatient {
+  name?: string;
+  contact?: string;
+  address?: string;
+  age?: string | number;
+  gender?: 'Male' | 'Female' | 'Other' | '';
+  symptoms?: string;
+  notes?: string;
+}
+
+export interface MedicosPrescriptionActionPayload {
+  result: MedicalAnalysisResult;
+  patientName: string;
+  patientAddress: string;
+  patientContact: string;
+  patientAge: string | number;
+  patientGender: string;
+  patientPrakriti: string;
+  patientAgni: string;
+  patientKostha: string;
+  diseaseInput: string;
+  selectedAcharya: string;
+  confirmedMedicines: Record<string, boolean>;
+  confirmedShodhana: Record<string, boolean>;
+  confirmedInvestigations: Record<string, boolean>;
+  confirmedModernMedicines: Record<string, boolean>;
+}
+
+export interface MedicosInitialSnapshot {
+  result: MedicalAnalysisResult;
+  patientAddress?: string;
+  patientContact?: string;
+  diseaseInput: string;
+  selectedAcharya: string;
+  confirmedMedicines: Record<string, boolean>;
+  confirmedShodhana: Record<string, boolean>;
+  confirmedInvestigations: Record<string, boolean>;
+  confirmedModernMedicines: Record<string, boolean>;
+  prakriti?: string;
+  agni?: string;
+  kostha?: string;
+  openPadInitially?: boolean;
+}
 
 const getStoredData = <T,>(key: string, fallback: T): T => {
   try {
@@ -71,6 +115,17 @@ export interface MedicosAssistantViewProps {
     record: Omit<SavedPrescriptionRecord, 'id' | 'createdAt'>
   ) => void;
   onResetSignal?: number;
+  initialPatient?: MedicosInitialPatient;
+  initialSnapshot?: MedicosInitialSnapshot | null;
+  doctorInfo?: PrescriptionDoctorInfo;
+  onApprovePrescription?: (payload: MedicosPrescriptionActionPayload) => void | Promise<void>;
+  approveBusy?: boolean;
+  approveLabel?: string;
+  onSaveDraftPrescription?: (payload: MedicosPrescriptionActionPayload) => void | Promise<void>;
+  saveDraftBusy?: boolean;
+  dateOverride?: string;
+  customFooterNote?: string;
+  hideHeading?: boolean;
 }
 
 export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
@@ -81,10 +136,40 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   onClearExternalTriggers,
   onSavePrescriptionToArchive,
   onResetSignal = 0,
+  initialPatient,
+  initialSnapshot = null,
+  doctorInfo,
+  onApprovePrescription,
+  approveBusy = false,
+  approveLabel = 'Approve & Send to Patient',
+  onSaveDraftPrescription,
+  saveDraftBusy = false,
+  dateOverride,
+  customFooterNote,
+  hideHeading = false,
 }) => {
+  const isCheckupMode = Boolean(initialPatient || initialSnapshot);
+
   const savedMedicsDraft = useMemo(
-    () =>
-      getStoredData<Record<string, any>>('ayurlife_medics_state', {
+    () => {
+      if (isCheckupMode) {
+        return {
+          patientName: initialPatient?.name ?? '',
+          patientAddress: initialSnapshot?.patientAddress ?? initialPatient?.address ?? '',
+          patientContact: initialSnapshot?.patientContact ?? initialPatient?.contact ?? '',
+          patientAge: initialPatient?.age ?? '',
+          patientGender: initialPatient?.gender ?? 'Female',
+          patientPrakriti: initialSnapshot?.prakriti || 'Vata-Pitta',
+          patientAgni: initialSnapshot?.agni || 'Vishamagni',
+          patientKostha: initialSnapshot?.kostha || 'Krura Kostha',
+          selectedPresetId: initialSnapshot ? '' : 'amavata',
+          diseaseInput: initialSnapshot?.diseaseInput || '',
+          symptomsInput: initialPatient?.symptoms ?? '',
+          durationInput: '',
+          notesInput: initialPatient?.notes ?? '',
+        };
+      }
+      return getStoredData<Record<string, any>>('ayurlife_medics_state', {
         patientName: '',
         patientAddress: '',
         patientContact: '',
@@ -98,7 +183,9 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
         symptomsInput: '',
         durationInput: '',
         notesInput: '',
-      }),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
@@ -116,13 +203,14 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   const [selectedPresetId, setSelectedPresetId] = useState<string>(savedMedicsDraft.selectedPresetId ?? 'amavata');
 
   const [diseaseInput, setDiseaseInput] = useState(
-    savedMedicsDraft.diseaseInput || 'Amavata (Rheumatoid Arthritis)'
+    savedMedicsDraft.diseaseInput ?? (isCheckupMode ? '' : 'Amavata (Rheumatoid Arthritis)')
   );
   const [symptomsInput, setSymptomsInput] = useState(savedMedicsDraft.symptomsInput ?? '');
   const [durationInput, setDurationInput] = useState(savedMedicsDraft.durationInput ?? '');
   const [notesInput, setNotesInput] = useState(savedMedicsDraft.notesInput ?? '');
 
   useEffect(() => {
+    if (isCheckupMode) return;
     setStoredData('ayurlife_medics_state', {
       patientName,
       patientAddress,
@@ -139,6 +227,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       notesInput,
     });
   }, [
+    isCheckupMode,
     patientName,
     patientAddress,
     patientContact,
@@ -155,9 +244,12 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   ]);
 
   const [isSearchingMedics, setIsSearchingMedics] = useState(false);
-  const [medicsResult, setMedicsResult] = useState<MedicalAnalysisResult | null>(() =>
-    getInstantClinicalAnalysis({
-      diseaseName: savedMedicsDraft.diseaseInput || 'Amavata (Rheumatoid Arthritis)',
+  const [medicsResult, setMedicsResult] = useState<MedicalAnalysisResult | null>(() => {
+    if (initialSnapshot?.result) return initialSnapshot.result;
+    return getInstantClinicalAnalysis({
+      diseaseName:
+        savedMedicsDraft.diseaseInput || (isCheckupMode ? '' : 'Amavata (Rheumatoid Arthritis)'),
+      symptoms: savedMedicsDraft.symptomsInput || '',
       patientAge: Number(savedMedicsDraft.patientAge) || 38,
       patientGender: savedMedicsDraft.patientGender || 'Female',
       prakriti: `${savedMedicsDraft.patientPrakriti || 'Vata-Pitta'} (Agni: ${
@@ -165,31 +257,43 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       }, Kostha: ${savedMedicsDraft.patientKostha || 'Krura Kostha'})`,
       agni: savedMedicsDraft.patientAgni || 'Vishamagni',
       kostha: savedMedicsDraft.patientKostha || 'Krura Kostha',
-    })
-  );
+    });
+  });
 
   const [notice, setNotice] = useState<{ type: 'info' | 'error' | 'success'; text: string } | null>(null);
   const [isCopiedRx, setIsCopiedRx] = useState(false);
   const [isCopiedDDx, setIsCopiedDDx] = useState(false);
-  const [selectedAcharya, setSelectedAcharya] = useState<string>('charaka');
+  const [selectedAcharya, setSelectedAcharya] = useState<string>(
+    initialSnapshot?.selectedAcharya || 'charaka'
+  );
   const [activeShlokaIndex, setActiveShlokaIndex] = useState<number>(0);
   const [showAllChikitsaShlokas, setShowAllChikitsaShlokas] = useState<boolean>(false);
   const [aiShlokaQuery, setAiShlokaQuery] = useState<string>(
-    savedMedicsDraft.diseaseInput || 'Amavata (Rheumatoid Arthritis)'
+    savedMedicsDraft.diseaseInput || (isCheckupMode ? savedMedicsDraft.symptomsInput || '' : 'Amavata (Rheumatoid Arthritis)')
   );
   const [isSearchingShlokaAI, setIsSearchingShlokaAI] = useState<boolean>(false);
   const [isShlokaAISourced, setIsShlokaAISourced] = useState<boolean>(false);
-  const [confirmedMedicines, setConfirmedMedicines] = useState<Record<string, boolean>>({});
-  const [confirmedShodhana, setConfirmedShodhana] = useState<Record<string, boolean>>({});
-  const [confirmedInvestigations, setConfirmedInvestigations] = useState<Record<string, boolean>>({});
-  const [confirmedModernMedicines, setConfirmedModernMedicines] = useState<Record<string, boolean>>({});
+  const [confirmedMedicines, setConfirmedMedicines] = useState<Record<string, boolean>>(
+    initialSnapshot?.confirmedMedicines || {}
+  );
+  const [confirmedShodhana, setConfirmedShodhana] = useState<Record<string, boolean>>(
+    initialSnapshot?.confirmedShodhana || {}
+  );
+  const [confirmedInvestigations, setConfirmedInvestigations] = useState<Record<string, boolean>>(
+    initialSnapshot?.confirmedInvestigations || {}
+  );
+  const [confirmedModernMedicines, setConfirmedModernMedicines] = useState<Record<string, boolean>>(
+    initialSnapshot?.confirmedModernMedicines || {}
+  );
   const [prashnaAnswers, setPrashnaAnswers] = useState<Record<number, string>>({});
   const [additionalPrashnaNote, setAdditionalPrashnaNote] = useState<string>('');
   const [isRefreshingPrashna, setIsRefreshingPrashna] = useState<boolean>(false);
   const [prashnaRefreshedBanner, setPrashnaRefreshedBanner] = useState<string | null>(null);
   const [activeInvestigationInfo, setActiveInvestigationInfo] =
     useState<InvestigationReferenceGuide | null>(null);
-  const [showPrescriptionPad, setShowPrescriptionPad] = useState(false);
+  const [showPrescriptionPad, setShowPrescriptionPad] = useState<boolean>(
+    Boolean(initialSnapshot?.openPadInitially)
+  );
   const [isDDxModalOpen, setIsDDxModalOpen] = useState(false);
 
   const showNotice = (type: 'info' | 'error' | 'success', text: string) => {
@@ -716,8 +820,30 @@ Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)`;
     setTimeout(() => setIsCopiedDDx(false), 2000);
   };
 
+  const buildCurrentActionPayload = (): MedicosPrescriptionActionPayload | null => {
+    if (!medicsResult) return null;
+    return {
+      result: medicsResult,
+      patientName,
+      patientAddress,
+      patientContact,
+      patientAge,
+      patientGender,
+      patientPrakriti,
+      patientAgni,
+      patientKostha,
+      diseaseInput,
+      selectedAcharya,
+      confirmedMedicines,
+      confirmedShodhana,
+      confirmedInvestigations,
+      confirmedModernMedicines,
+    };
+  };
+
   // Properly render Prescription Pad when toggled
   if (showPrescriptionPad && medicsResult) {
+    const actionPayload = buildCurrentActionPayload();
     return (
       <PrescriptionPadView
         result={medicsResult}
@@ -737,6 +863,18 @@ Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)`;
         selectedAcharya={selectedAcharya}
         onBack={() => setShowPrescriptionPad(false)}
         onSaveToArchive={onSavePrescriptionToArchive ? handleSaveCurrentToArchive : undefined}
+        onApproveAndSend={
+          onApprovePrescription && actionPayload
+            ? () => onApprovePrescription(actionPayload)
+            : undefined
+        }
+        approveBusy={approveBusy}
+        approveLabel={approveLabel}
+        backLabel={isCheckupMode ? 'Back to Diagnosis & Protocols' : 'Back to Workspace'}
+        dateOverride={dateOverride}
+        doctorInfo={doctorInfo}
+        customFooterNote={customFooterNote}
+        isEmbedded={isCheckupMode}
         isDark={isDark}
       />
     );
@@ -775,43 +913,45 @@ Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)`;
     'block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1';
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+    <div className={`${hideHeading ? 'space-y-6' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8'}`}>
       {/* Compact Editorial Clinic Heading */}
-      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
-        <div className="space-y-2 max-w-2xl">
-          <p className="text-xs font-medium uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
-            Ayurveez Healthcare · Gaya, Bihar
-          </p>
-          <h1 className="font-display text-3xl sm:text-5xl font-semibold tracking-tight text-slate-900 dark:text-white leading-[1.08]">
-            BAMS Clinical Workspace
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            Classical Samhita shlokas, Acharya-wise Chikitsa protocols, differential diagnosis, integrative investigations, and print-ready prescriptions for Dr. Ravi Shankar Kumar.
-          </p>
-        </div>
+      {!hideHeading && (
+        <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-slate-200 dark:border-slate-800 pb-6">
+          <div className="space-y-2 max-w-2xl">
+            <p className="text-xs font-medium uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
+              Ayurveez Healthcare · Gaya, Bihar
+            </p>
+            <h1 className="font-display text-3xl sm:text-5xl font-semibold tracking-tight text-slate-900 dark:text-white leading-[1.08]">
+              BAMS Clinical Workspace
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Classical Samhita shlokas, Acharya-wise Chikitsa protocols, differential diagnosis, integrative investigations, and print-ready prescriptions for Dr. Ravi Shankar Kumar.
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setIsPrakritiModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer transition-colors"
-          >
-            <Compass className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-            <span>Prakriti Assessment</span>
-          </button>
-
-          {medicsResult && (
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => setShowPrescriptionPad(true)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer transition-colors"
+              onClick={() => setIsPrakritiModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer transition-colors"
             >
-              <Printer className="w-4 h-4" />
-              <span>Open Prescription Pad</span>
+              <Compass className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              <span>Prakriti Assessment</span>
             </button>
-          )}
-        </div>
-      </section>
+
+            {medicsResult && (
+              <button
+                type="button"
+                onClick={() => setShowPrescriptionPad(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer transition-colors"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Open Prescription Pad</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Inline Feedback Banner (replaces window.alert) */}
       {notice && (
@@ -966,7 +1106,7 @@ Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)`;
             <div className="lg:col-span-6">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Presenting Complaints / Symptoms
+                  Chief complaint and duration
                 </label>
                 {selectedPresetId && (
                   <button
@@ -1098,6 +1238,21 @@ Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)`;
                 </button>
               )}
 
+              {onSaveDraftPrescription && (
+                <button
+                  type="button"
+                  disabled={saveDraftBusy}
+                  onClick={() => {
+                    const p = buildCurrentActionPayload();
+                    if (p) void onSaveDraftPrescription(p);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer transition-colors disabled:opacity-60"
+                >
+                  <BookmarkCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>{saveDraftBusy ? 'Saving...' : 'Save Draft'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowPrescriptionPad(true)}
@@ -1106,6 +1261,21 @@ Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)`;
                 <FileText className="w-3.5 h-3.5" />
                 <span>Prescription Pad</span>
               </button>
+
+              {onApprovePrescription && (
+                <button
+                  type="button"
+                  disabled={approveBusy}
+                  onClick={() => {
+                    const p = buildCurrentActionPayload();
+                    if (p) void onApprovePrescription(p);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer transition-colors disabled:opacity-60"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{approveBusy ? 'Saving...' : approveLabel}</span>
+                </button>
+              )}
             </div>
           </section>
 

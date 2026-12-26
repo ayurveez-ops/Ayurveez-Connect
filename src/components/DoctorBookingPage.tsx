@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   ArrowLeft,
   CalendarDays,
@@ -13,25 +12,20 @@ import {
   Building2,
   Copy,
   Check,
-  Smartphone,
-  Landmark,
+  Lock,
   ShieldCheck,
-  Zap,
-  ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   bookAppointmentAtomic,
-  createYoupiPaymentSession,
   getBookedSlotsForDate,
   getDoctorBySlug,
-  getYoupiGatewayStatus,
+  getPlatformSettings,
   requestServerPaymentQuote,
-  type YoupiGatewayStatus,
-  type YoupiPaymentSession,
 } from '../lib/firestoreService';
 import {
-  AYURVEEZ_PAYMENT_DETAILS,
+  AYURVEEZ_PAY_CONFIG,
+  buildAyurveezPayCheckoutUrl,
   calculateBmi,
   formatDisplayDate,
   formatInr,
@@ -48,12 +42,67 @@ import {
   type Appointment,
   type DoctorPublic,
   type PaymentQuote,
+  type PlatformSettings,
 } from '../lib/types';
 import type { AppRoute } from './ShellHeader';
 
 interface DoctorBookingPageProps {
   slug: string;
   navigate: (next: AppRoute) => void;
+}
+
+interface CheckoutDraft {
+  selectedDate: string;
+  selectedSlot: string;
+  consultationMode: 'online' | 'clinic';
+  selectedClinicIdx: number;
+  patientName: string;
+  patientEmail: string;
+  whatsappNumber: string;
+  patientAge: string;
+  heightUnit: 'cm' | 'ft';
+  patientHeightCm: string;
+  patientHeightFt: string;
+  patientHeightIn: string;
+  patientWeightKg: string;
+  patientGender: 'Female' | 'Male' | 'Other';
+  symptoms: string;
+  medicalHistory: string;
+  consentGiven: boolean;
+  messageConsent: boolean;
+  paymentQuote: PaymentQuote;
+}
+
+function getDraftStorageKey(slug: string): string {
+  return `avz_pending_checkout_${slug}`;
+}
+
+function formatBookingError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Unable to submit booking payment. Please try again.';
+  let extracted = trimmed;
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        extracted = parsed.error.trim();
+      }
+    } catch {
+      // Keep raw message
+    }
+  }
+  const lower = extracted.toLowerCase();
+  if (lower.includes('offline') || lower.includes('network')) {
+    return 'Network connection interrupted while starting checkout. Please check your internet and click "Pay Now" again.';
+  }
+  if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
+    return 'Your payment quote or session could not be verified. Please refresh your booking step and try again, or contact ayurveez@gmail.com.';
+  }
+  if (lower.includes('timed out')) {
+    return 'Checkout request took too long. Please check your connection and click "Pay Now" again.';
+  }
+  return extracted;
 }
 
 export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navigate }) => {
@@ -98,17 +147,55 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
 
   // Payment step state
   const [step, setStep] = useState<'form' | 'payment'>('form');
-  const [paymentTab, setPaymentTab] = useState<'upi' | 'bank' | 'youpi'>('upi');
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [paymentQuote, setPaymentQuote] = useState<PaymentQuote | null>(null);
-  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [youpiStatus, setYoupiStatus] = useState<YoupiGatewayStatus | null>(null);
-  const [youpiSession, setYoupiSession] = useState<YoupiPaymentSession | null>(null);
-  const [youpiBusy, setYoupiBusy] = useState(false);
 
   const [booking, setBooking] = useState(false);
   const [submittedApt, setSubmittedApt] = useState<Appointment | null>(null);
+  const submittingPaidRef = useRef(false);
+  const restoredSlotRef = useRef<string | null>(null);
+  const restoredDraftRef = useRef(false);
+  const paymentErrorRef = useRef<HTMLDivElement | null>(null);
+
+  const saveCheckoutDraft = () => {
+    if (!paymentQuote) return;
+    try {
+      const draft: CheckoutDraft = {
+        selectedDate,
+        selectedSlot,
+        consultationMode,
+        selectedClinicIdx,
+        patientName,
+        patientEmail,
+        whatsappNumber,
+        patientAge,
+        heightUnit,
+        patientHeightCm,
+        patientHeightFt,
+        patientHeightIn,
+        patientWeightKg,
+        patientGender,
+        symptoms,
+        medicalHistory,
+        consentGiven,
+        messageConsent,
+        paymentQuote,
+      };
+      window.sessionStorage.setItem(getDraftStorageKey(slug), JSON.stringify(draft));
+    } catch {
+      // Ignore storage quota/privacy mode failures
+    }
+  };
+
+  const clearCheckoutDraft = () => {
+    try {
+      window.sessionStorage.removeItem(getDraftStorageKey(slug));
+    } catch {
+      // Ignore
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -136,10 +223,63 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   }, [slug]);
 
   useEffect(() => {
+    if (!doctor || restoredDraftRef.current) return;
+    restoredDraftRef.current = true;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('step') !== 'payment') return;
+      const raw = window.sessionStorage.getItem(getDraftStorageKey(slug));
+      if (!raw) return;
+      const draft = JSON.parse(raw) as Partial<CheckoutDraft>;
+      if (
+        !draft.paymentQuote ||
+        typeof draft.paymentQuote.expiresAtMs !== 'number' ||
+        draft.paymentQuote.expiresAtMs <= Date.now()
+      ) {
+        clearCheckoutDraft();
+        return;
+      }
+      initializedDefaultDateRef.current = true;
+      if (draft.selectedDate) setSelectedDate(draft.selectedDate);
+      if (draft.selectedSlot) {
+        restoredSlotRef.current = draft.selectedSlot;
+        setSelectedSlot(draft.selectedSlot);
+      }
+      if (draft.consultationMode === 'clinic' || draft.consultationMode === 'online') {
+        setConsultationMode(draft.consultationMode);
+      }
+      if (typeof draft.selectedClinicIdx === 'number') setSelectedClinicIdx(draft.selectedClinicIdx);
+      if (draft.patientName) setPatientName(draft.patientName);
+      if (draft.patientEmail) setPatientEmail(draft.patientEmail);
+      if (draft.whatsappNumber) setWhatsappNumber(draft.whatsappNumber);
+      if (draft.patientAge) setPatientAge(draft.patientAge);
+      if (draft.heightUnit === 'cm' || draft.heightUnit === 'ft') setHeightUnit(draft.heightUnit);
+      if (draft.patientHeightCm) setPatientHeightCm(draft.patientHeightCm);
+      if (draft.patientHeightFt) setPatientHeightFt(draft.patientHeightFt);
+      if (draft.patientHeightIn) setPatientHeightIn(draft.patientHeightIn);
+      if (draft.patientWeightKg) setPatientWeightKg(draft.patientWeightKg);
+      if (draft.patientGender) setPatientGender(draft.patientGender);
+      if (draft.symptoms) setSymptoms(draft.symptoms);
+      if (draft.medicalHistory) setMedicalHistory(draft.medicalHistory);
+      if (typeof draft.consentGiven === 'boolean') setConsentGiven(draft.consentGiven);
+      if (typeof draft.messageConsent === 'boolean') setMessageConsent(draft.messageConsent);
+      setPaymentQuote(draft.paymentQuote);
+      setStep('payment');
+    } catch {
+      // Ignore malformed draft
+    }
+  }, [doctor, slug]);
+
+  useEffect(() => {
     if (!doctor) return;
     let active = true;
     setLoadingSlots(true);
-    setSelectedSlot('');
+    if (restoredSlotRef.current) {
+      setSelectedSlot(restoredSlotRef.current);
+      restoredSlotRef.current = null;
+    } else {
+      setSelectedSlot('');
+    }
     getBookedSlotsForDate(doctor.doctorId, selectedDate)
       .then((slots) => {
         if (active) setTakenSlots(slots);
@@ -223,43 +363,24 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     if (profile?.age && !patientAge) setPatientAge(String(profile.age));
   }, [profile, user, patientName, patientEmail, whatsappNumber, patientAge]);
 
-  // Generate QR code locally (no third-party image leak)
+  // Load live Ayurveez Connect payment settings and persist checkout draft on Step 2
   useEffect(() => {
-    if (!paymentQuote?.upiUri) {
-      setQrDataUrl('');
-      return;
+    if (step !== 'payment') return;
+    if (paymentQuote && !submittedApt) {
+      saveCheckoutDraft();
     }
     let active = true;
-    QRCode.toDataURL(paymentQuote.upiUri, {
-      width: 260,
-      margin: 2,
-      color: {
-        dark: '#0D3B2E',
-        light: '#FFFFFF',
-      },
-    })
-      .then((url) => {
-        if (active) setQrDataUrl(url);
+    getPlatformSettings()
+      .then((settings) => {
+        if (active) setPlatformSettings(settings);
       })
       .catch(() => {
-        if (active) setQrDataUrl('');
+        // Fallback to default AYURVEEZ_PAYMENT_DETAILS constants
       });
     return () => {
       active = false;
     };
-  }, [paymentQuote]);
-
-  // Check whether self-hosted YouPI-PG gateway is configured on the server
-  useEffect(() => {
-    if (step !== 'payment') return;
-    let active = true;
-    getYoupiGatewayStatus().then((status) => {
-      if (active) setYoupiStatus(status);
-    });
-    return () => {
-      active = false;
-    };
-  }, [step]);
+  }, [step, paymentQuote, submittedApt]);
 
   const switchHeightUnit = (next: 'cm' | 'ft') => {
     if (next === heightUnit) return;
@@ -294,28 +415,6 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     const inches = patientHeightIn.trim() ? Number(patientHeightIn) : 0;
     if (!Number.isFinite(ft) || !Number.isFinite(inches) || (ft <= 0 && inches <= 0)) return '';
     return String(Math.round((ft * 12 + inches) * 2.54 * 10) / 10);
-  };
-
-  const handleStartYoupiCheckout = async () => {
-    if (!paymentQuote) return;
-    setYoupiBusy(true);
-    setError(null);
-    try {
-      const cleanWhatsapp = whatsappNumber.replace(/\D/g, '').slice(-10);
-      const session = await createYoupiPaymentSession({
-        quoteToken: paymentQuote.quoteToken,
-        customerName: patientName.trim() || 'Patient',
-        customerEmail: patientEmail.trim().toLowerCase(),
-        customerPhone: cleanWhatsapp,
-      });
-      setYoupiSession(session);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to start YouPI-PG checkout session.'
-      );
-    } finally {
-      setYoupiBusy(false);
-    }
   };
 
   const copyValue = (key: string, value: string) => {
@@ -357,7 +456,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       return 'Please enter a valid 10-digit WhatsApp number.';
     }
     if (symptoms.trim().length < 2) {
-      return 'Please describe your main symptoms.';
+      return 'Please describe your chief complaint and duration.';
     }
     if (!consentGiven) {
       return 'Please confirm teleconsultation consent before continuing.';
@@ -398,8 +497,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     }
   };
 
-  const handleConfirmPaid = async () => {
-    if (!doctor || !user || !paymentQuote) return;
+  const handlePayNow = async () => {
+    if (!doctor || !user || !paymentQuote || submittingPaidRef.current) return;
+    submittingPaidRef.current = true;
     setBooking(true);
     setError(null);
     try {
@@ -413,7 +513,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       const parsedWeight = patientWeightKg.trim() ? Number(patientWeightKg) : undefined;
       const cleanWhatsapp = whatsappNumber.replace(/\D/g, '').slice(-10);
 
-      const apt = await bookAppointmentAtomic({
+      await bookAppointmentAtomic({
         doctor,
         clinic,
         consultationMode,
@@ -435,16 +535,40 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         consentGiven: true,
         paymentQuote,
       });
-      setSubmittedApt(apt);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      clearCheckoutDraft();
+
+      const returnUrl =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/my-appointments`
+          : AYURVEEZ_PAY_CONFIG.defaultReturnUrl;
+
+      const checkoutUrl = buildAyurveezPayCheckoutUrl({
+        title: `${doctor.name} Consultation (${paymentQuote.bookingId})`,
+        amount: paymentQuote.totalPayable,
+        gatewayBaseUrl: platformSettings?.gatewayBaseUrl,
+        returnUrl,
+      });
+
+      // Replace the current history entry with My Appointments so pressing Back from checkout goes there
+      window.history.replaceState({}, '', '/my-appointments');
+      window.location.assign(checkoutUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to submit booking payment.');
-      if (err instanceof Error && err.message.includes('just been booked')) {
+      const friendlyMsg = formatBookingError(err);
+      setError(friendlyMsg);
+      if (friendlyMsg.includes('just been booked')) {
         const refreshed = await getBookedSlotsForDate(doctor.doctorId, selectedDate).catch(() => []);
         setTakenSlots(refreshed);
         setStep('form');
+        if (window.location.search.includes('step=payment')) {
+          window.history.replaceState({}, '', `/dr/${slug}`);
+        }
+      } else {
+        window.setTimeout(() => {
+          paymentErrorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
       }
-    } finally {
+      submittingPaidRef.current = false;
       setBooking(false);
     }
   };
@@ -599,7 +723,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
       <button
         type="button"
-        onClick={() => (step === 'payment' ? setStep('form') : navigate({ view: 'find_doctor' }))}
+        onClick={() => {
+          if (step === 'payment') {
+            setStep('form');
+            if (window.location.search.includes('step=payment')) {
+              window.history.replaceState({}, '', `/dr/${slug}`);
+            }
+          } else {
+            navigate({ view: 'find_doctor' });
+          }
+        }}
         className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0D3B2E] hover:underline cursor-pointer"
       >
         <ArrowLeft className="w-4 h-4" />
@@ -661,25 +794,40 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           </button>
         </div>
       ) : step === 'payment' && paymentQuote ? (
-        <div className="rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E4D9BE] pb-4">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#9E7420]">
-                Step 2 of 2 · Complete Payment
-              </p>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0D3B2E]">
-                Pay exact amount to confirm
-              </h2>
+        <div className="max-w-xl mx-auto rounded-2xl overflow-hidden bg-white border border-[#D8CEB3] shadow-lg">
+          {/* Razorpay-style merchant header */}
+          <div className="bg-[#0D3B2E] text-[#FAF6EE] px-5 sm:px-6 py-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-[#134E3C] border border-[#D8B45F]/50 flex items-center justify-center font-display text-xl font-bold text-[#D8B45F] shrink-0">
+                  A
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#D8B45F]">
+                    {AYURVEEZ_PAY_CONFIG.businessName}
+                  </p>
+                  <h2 className="font-display text-xl sm:text-2xl font-semibold leading-tight truncate">
+                    Order Summary
+                  </h2>
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="text-[10px] uppercase tracking-wider text-[#B6CFC5]">Amount</div>
+                <div className="font-mono text-xl sm:text-2xl font-bold tabular-nums text-[#FAF6EE]">
+                  {formatInr(paymentQuote.totalPayable)}
+                </div>
+              </div>
             </div>
-            <div className="text-left sm:text-right">
-              <div className="text-[11px] uppercase tracking-wider text-[#5A736A]">Booking ID</div>
-              <div className="inline-flex items-center gap-1.5 font-mono text-sm font-bold text-[#0D3B2E] bg-[#F2EBD9] px-2.5 py-1 rounded-lg">
+
+            <div className="mt-4 pt-3.5 border-t border-[#FAF6EE]/15 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[#B6CFC5]">Order / Booking ID</span>
+              <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#FAF6EE] bg-[#134E3C] px-2.5 py-1 rounded-lg border border-[#FAF6EE]/15">
                 <span>{paymentQuote.bookingId}</span>
                 <button
                   type="button"
                   onClick={() => copyValue('bookingId', paymentQuote.bookingId)}
                   aria-label="Copy booking ID"
-                  className="text-[#1B6650] cursor-pointer"
+                  className="text-[#D8B45F] cursor-pointer"
                 >
                   {copiedKey === 'bookingId' ? (
                     <Check className="w-3.5 h-3.5" />
@@ -687,321 +835,150 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                     <Copy className="w-3.5 h-3.5" />
                   )}
                 </button>
-              </div>
+              </span>
             </div>
           </div>
 
-          {error && (
-            <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {/* Server-Calculated Amount Breakdown */}
-          <div className="rounded-2xl bg-[#0D3B2E] text-[#FAF6EE] p-5 sm:p-6 space-y-3">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#D6E4DE]">Consultation fee</span>
-              <span className="font-mono tabular-nums">{formatInr(paymentQuote.consultationFee)}</span>
-            </div>
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#D6E4DE]">
-                Platform fee ({paymentQuote.platformFeePct}%)
-              </span>
-              <span className="font-mono tabular-nums">{formatInr(paymentQuote.platformFee)}</span>
-            </div>
-            {paymentQuote.roundUpDiff > 0 && (
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-[#D6E4DE]">Round-off to next rupee</span>
-                <span className="font-mono tabular-nums">+{formatInr(paymentQuote.roundUpDiff)}</span>
+          <div className="p-5 sm:p-6 space-y-5 bg-[#FDFBF6]">
+            {/* Order Details */}
+            <div className="rounded-xl bg-white border border-[#E4D9BE] p-4 space-y-2.5">
+              <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9E7420]">
+                Order Details
               </div>
-            )}
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#D6E4DE]">
-                Matching amount <span className="text-[11px] text-[#B6CFC5]">(unique paise)</span>
-              </span>
-              <span className="font-mono tabular-nums text-[#D8B45F]">
-                +{formatInr(paymentQuote.matchingAmount)}
-              </span>
-            </div>
-            <div className="pt-3 border-t border-[#FAF6EE]/20 flex items-center justify-between gap-2">
-              <div>
-                <div className="text-xs uppercase tracking-wider text-[#D8B45F] font-semibold">
-                  Total Payable
+              <div className="divide-y divide-[#F0E9D8] text-sm">
+                <div className="py-2 flex items-start justify-between gap-3">
+                  <span className="text-xs text-[#5A736A] shrink-0">Doctor</span>
+                  <span className="font-semibold text-[#0D3B2E] text-right">
+                    {doctor.name}
+                    {doctor.degree ? (
+                      <span className="block text-xs font-normal text-[#4A645B]">{doctor.degree}</span>
+                    ) : null}
+                  </span>
                 </div>
-                <div className="text-[11px] text-[#B6CFC5]">
-                  Please pay this exact amount so we can match it in 3-4 hours
+                <div className="py-2 flex items-center justify-between gap-3">
+                  <span className="text-xs text-[#5A736A]">Consultation Type</span>
+                  <span className="font-medium text-[#1B6650] text-right">
+                    {consultationMode === 'clinic' ? 'Clinic Visit' : 'Online Consultation'}
+                  </span>
                 </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-2xl sm:text-3xl font-bold text-[#FAF6EE] tabular-nums">
-                  {formatInr(paymentQuote.totalPayable)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => copyValue('amount', paymentQuote.totalPayable.toFixed(2))}
-                  aria-label="Copy exact amount"
-                  className="p-2 rounded-lg bg-[#134E3C] text-[#D8B45F] hover:bg-[#1B6650] cursor-pointer"
-                >
-                  {copiedKey === 'amount' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Payment Method Tabs */}
-          <div className="space-y-4">
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F2EBD9] border border-[#E4D9BE]">
-              <button
-                type="button"
-                onClick={() => setPaymentTab('upi')}
-                className={`py-2.5 px-2 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                  paymentTab === 'upi'
-                    ? 'bg-[#0D3B2E] text-[#FAF6EE]'
-                    : 'text-[#0D3B2E] hover:bg-white/60'
-                }`}
-              >
-                <Smartphone className="w-4 h-4 shrink-0" />
-                <span className="truncate">UPI / QR</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPaymentTab('bank')}
-                className={`py-2.5 px-2 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                  paymentTab === 'bank'
-                    ? 'bg-[#0D3B2E] text-[#FAF6EE]'
-                    : 'text-[#0D3B2E] hover:bg-white/60'
-                }`}
-              >
-                <Landmark className="w-4 h-4 shrink-0" />
-                <span className="truncate">Bank Transfer</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPaymentTab('youpi')}
-                className={`py-2.5 px-2 rounded-lg text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                  paymentTab === 'youpi'
-                    ? 'bg-[#0D3B2E] text-[#FAF6EE]'
-                    : 'text-[#0D3B2E] hover:bg-white/60'
-                }`}
-              >
-                <Zap className="w-4 h-4 shrink-0" />
-                <span className="truncate">YouPI PG</span>
-              </button>
-            </div>
-
-            {paymentTab === 'upi' ? (
-              <div className="p-5 sm:p-6 rounded-2xl bg-white border border-[#E4D9BE] flex flex-col sm:flex-row items-center gap-6">
-                <div className="shrink-0 p-3 rounded-2xl bg-white border-2 border-[#0D3B2E]/15 shadow-xs">
-                  {qrDataUrl ? (
-                    <img
-                      src={qrDataUrl}
-                      alt={`UPI QR code to pay ${formatInr(paymentQuote.totalPayable)} to ${AYURVEEZ_PAYMENT_DETAILS.upiId}`}
-                      className="w-44 h-44 sm:w-48 sm:h-48 block"
-                    />
-                  ) : (
-                    <div className="w-44 h-44 sm:w-48 sm:h-48 rounded-xl bg-[#F2EBD9] animate-pulse" />
-                  )}
-                </div>
-
-                <div className="flex-1 space-y-4 w-full text-center sm:text-left">
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-[#9E7420]">
-                      Ayurveez UPI ID
-                    </div>
-                    <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE]">
-                      <span className="font-mono text-base font-bold text-[#0D3B2E]">
-                        {AYURVEEZ_PAYMENT_DETAILS.upiId}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyValue('upi', AYURVEEZ_PAYMENT_DETAILS.upiId)}
-                        className="text-xs font-semibold text-[#1B6650] inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedKey === 'upi' ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" /> Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" /> Copy
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    <p className="text-xs text-[#4A645B]">
-                      Scan this QR with GPay, PhonePe, Paytm, or any UPI app. The exact amount{' '}
-                      <strong>{formatInr(paymentQuote.totalPayable)}</strong> is prefilled.
-                    </p>
-                  </div>
-
-                  <a
-                    href={paymentQuote.upiUri}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-sm font-bold transition-colors"
-                  >
-                    <Smartphone className="w-4 h-4" />
-                    <span>Pay {formatInr(paymentQuote.totalPayable)} via UPI App</span>
-                  </a>
-                </div>
-              </div>
-            ) : paymentTab === 'bank' ? (
-              <div className="p-5 sm:p-6 rounded-2xl bg-white border border-[#E4D9BE] space-y-3">
-                <div className="text-xs font-semibold uppercase tracking-wider text-[#9E7420]">
-                  Direct Bank Account Transfer (IMPS / NEFT / RTGS)
-                </div>
-                <div className="divide-y divide-[#ECE6D8] text-sm">
-                  <BankRow
-                    label="Account Name"
-                    value={AYURVEEZ_PAYMENT_DETAILS.accountName}
-                    copyKey="name"
-                    copiedKey={copiedKey}
-                    onCopy={copyValue}
-                  />
-                  <BankRow
-                    label="Bank Name"
-                    value={AYURVEEZ_PAYMENT_DETAILS.bankName}
-                    copyKey="bank"
-                    copiedKey={copiedKey}
-                    onCopy={copyValue}
-                  />
-                  <BankRow
-                    label="Account Number"
-                    value={AYURVEEZ_PAYMENT_DETAILS.accountNumber}
-                    copyKey="acc"
-                    copiedKey={copiedKey}
-                    onCopy={copyValue}
-                    mono
-                  />
-                  <BankRow
-                    label="IFSC Code"
-                    value={AYURVEEZ_PAYMENT_DETAILS.ifscCode}
-                    copyKey="ifsc"
-                    copiedKey={copiedKey}
-                    onCopy={copyValue}
-                    mono
-                  />
-                  <BankRow
-                    label="Exact Amount"
-                    value={paymentQuote.totalPayable.toFixed(2)}
-                    displayValue={formatInr(paymentQuote.totalPayable)}
-                    copyKey="bankAmt"
-                    copiedKey={copiedKey}
-                    onCopy={copyValue}
-                    mono
-                  />
-                  <BankRow
-                    label="Remark / Note"
-                    value={paymentQuote.bookingId}
-                    copyKey="remark"
-                    copiedKey={copiedKey}
-                    onCopy={copyValue}
-                    mono
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="p-5 sm:p-6 rounded-2xl bg-white border border-[#E4D9BE] space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-[#9E7420]">
-                    YouPI-PG Payment Gateway
-                  </div>
-                  <a
-                    href="https://github.com/youpi-pg/YouPI-PG"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] font-semibold text-[#1B6650] hover:underline inline-flex items-center gap-1"
-                  >
-                    <span>YouPI-PG docs</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-
-                {youpiStatus?.configured ? (
-                  <div className="space-y-4">
-                    <p className="text-xs text-[#355248] leading-relaxed">
-                      Connected to <strong className="font-mono">{youpiStatus.gatewayHost}</strong>. Start a secure YouPI-PG checkout session for the exact amount{' '}
-                      <strong>{formatInr(paymentQuote.totalPayable)}</strong> (booking ID{' '}
-                      <strong className="font-mono">{paymentQuote.bookingId}</strong>).
-                    </p>
-
-                    {!youpiSession ? (
-                      <button
-                        type="button"
-                        disabled={youpiBusy}
-                        onClick={() => void handleStartYoupiCheckout()}
-                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-sm font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        <Zap className="w-4 h-4 text-[#D8B45F]" />
-                        <span>
-                          {youpiBusy
-                            ? 'Creating YouPI session...'
-                            : `Pay ${formatInr(paymentQuote.totalPayable)} with YouPI-PG`}
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="p-4 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/30 space-y-3 text-xs text-[#0D3B2E]">
-                        <div>
-                          Session created for <strong className="font-mono">{youpiSession.bookingId}</strong>
-                          {youpiSession.sessionId ? ` (ID: ${youpiSession.sessionId})` : ''}.
-                        </div>
-                        {youpiSession.checkoutUrl ? (
-                          <a
-                            href={youpiSession.checkoutUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] font-semibold"
-                          >
-                            <span>Open YouPI Checkout</span>
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        ) : (
-                          <p className="text-[#2C4A3F]">
-                            Complete the transfer using the UPI / QR tab and click &ldquo;I have paid&rdquo; below.
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="p-4 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/40 space-y-2 text-xs text-[#5E440C]">
-                    <p className="font-semibold text-[#0D3B2E]">
-                      YouPI-PG gateway is ready to connect
-                    </p>
-                    <p className="leading-relaxed">
-                      Deploy your self-hosted YouPI-PG server and add{' '}
-                      <strong className="font-mono">YOUPI_BASE_URL</strong>,{' '}
-                      <strong className="font-mono">YOUPI_MERCHANT_ID</strong>,{' '}
-                      <strong className="font-mono">YOUPI_MERCHANT_KEY</strong>, and{' '}
-                      <strong className="font-mono">YOUPI_WEBHOOK_SECRET</strong> in server
-                      environment secrets to enable one-click gateway checkout. In the meantime,
-                      please pay using the <strong>UPI / QR</strong> or{' '}
-                      <strong>Bank Transfer</strong> tab above.
-                    </p>
+                {consultationMode === 'clinic' && doctor.clinics[selectedClinicIdx] && (
+                  <div className="py-2 flex items-start justify-between gap-3">
+                    <span className="text-xs text-[#5A736A] shrink-0">Clinic</span>
+                    <span className="font-medium text-[#0D3B2E] text-right">
+                      {doctor.clinics[selectedClinicIdx].name}
+                    </span>
                   </div>
                 )}
+                <div className="py-2 flex items-center justify-between gap-3">
+                  <span className="text-xs text-[#5A736A]">Date &amp; Slot</span>
+                  <span className="font-semibold text-[#0D3B2E] tabular-nums text-right">
+                    {formatDisplayDate(selectedDate)} · {selectedSlot}
+                  </span>
+                </div>
+                <div className="py-2 flex items-start justify-between gap-3">
+                  <span className="text-xs text-[#5A736A] shrink-0">Patient</span>
+                  <span className="font-medium text-[#0D3B2E] text-right">
+                    {patientName.trim()} ({patientAge} yrs · {patientGender})
+                    <span className="block text-xs font-normal text-[#5A736A] break-all">
+                      {patientEmail.trim()} · +91 {whatsappNumber}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Price Breakout */}
+            <div className="rounded-xl bg-white border border-[#E4D9BE] p-4 space-y-2.5">
+              <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9E7420]">
+                Price Breakout
+              </div>
+              <div className="space-y-2 text-sm text-[#2C4A3F]">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Consultation fee</span>
+                  <span className="font-mono font-medium text-[#0D3B2E] tabular-nums">
+                    {formatInr(paymentQuote.consultationFee)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>Platform fee ({paymentQuote.platformFeePct}%)</span>
+                  <span className="font-mono font-medium text-[#0D3B2E] tabular-nums">
+                    {formatInr(paymentQuote.platformFee)}
+                  </span>
+                </div>
+                {paymentQuote.roundUpDiff > 0 && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Round-off to next rupee</span>
+                    <span className="font-mono font-medium text-[#0D3B2E] tabular-nums">
+                      +{formatInr(paymentQuote.roundUpDiff)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    Matching amount <span className="text-[11px] text-[#5A736A]">(unique paise)</span>
+                  </span>
+                  <span className="font-mono font-semibold text-[#9E7420] tabular-nums">
+                    +{formatInr(paymentQuote.matchingAmount)}
+                  </span>
+                </div>
+                <div className="pt-3 mt-1 border-t border-dashed border-[#D8CEB3] flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-[#0D3B2E]">Total Payable</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xl font-bold text-[#0D3B2E] tabular-nums">
+                      {formatInr(paymentQuote.totalPayable)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyValue('amount', paymentQuote.totalPayable.toFixed(2))}
+                      aria-label="Copy exact amount"
+                      className="p-1.5 rounded-lg bg-[#F2EBD9] text-[#0D3B2E] hover:bg-[#E4D9BE] cursor-pointer"
+                    >
+                      {copiedKey === 'amount' ? (
+                        <Check className="w-3.5 h-3.5 text-[#1B6650]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/40 flex items-start gap-2.5 text-xs text-[#5E440C]">
+              <ShieldCheck className="w-4 h-4 text-[#9E7420] shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                Your slot is reserved with your unique amount (
+                <strong>{formatInr(paymentQuote.matchingAmount)}</strong>) so our team can verify
+                your payment directly from bank records. Going back from checkout takes you straight
+                to <strong>My Appointments</strong>.
+              </p>
+            </div>
+
+            {error && (
+              <div
+                ref={paymentErrorRef}
+                role="alert"
+                className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
               </div>
             )}
-          </div>
 
-          <div className="p-4 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/40 flex items-start gap-2.5 text-xs text-[#5E440C]">
-            <ShieldCheck className="w-4 h-4 text-[#9E7420] shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              Do not round off the amount. Your unique paise amount (
-              <strong>{formatInr(paymentQuote.matchingAmount)}</strong>) is reserved exclusively for
-              this booking for 48 hours so our team can verify your transfer directly from the bank
-              statement.
-            </p>
-          </div>
-
-          <div>
-            <button
-              type="button"
-              disabled={booking || quoteLoading}
-              onClick={() => void handleConfirmPaid()}
-              className="w-full py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-base font-semibold cursor-pointer disabled:opacity-50 transition-colors"
-            >
-              {booking ? 'Submitting booking...' : 'I have paid'}
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={booking || quoteLoading}
+                onClick={() => void handlePayNow()}
+                className="w-full py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-base font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors shadow-sm"
+              >
+                <Lock className="w-4 h-4 text-[#D8B45F]" />
+                <span>{booking ? 'Opening checkout...' : 'Pay Now'}</span>
+              </button>
+              <p className="text-[11px] text-center text-[#5A736A]">
+                Secure checkout · Returns to My Appointments for verification status
+              </p>
+            </div>
           </div>
         </div>
       ) : (
@@ -1506,12 +1483,12 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           })()}
 
           <div>
-            <label className={labelCls}>Main symptoms *</label>
+            <label className={labelCls}>Chief complaint and duration *</label>
             <textarea
               rows={3}
               value={symptoms}
               onChange={(e) => setSymptoms(e.target.value)}
-              placeholder="Describe what brings you in for consultation..."
+              placeholder="Describe your chief complaint and how long you have had it (e.g., knee pain and stiffness for 3 months)..."
               className={inputCls}
               required
             />
@@ -1561,45 +1538,10 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
             disabled={quoteLoading || !selectedSlot}
             className="w-full py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-base font-semibold cursor-pointer disabled:opacity-50 transition-colors"
           >
-            {quoteLoading ? 'Calculating exact amount...' : 'Continue to Payment'}
+            {quoteLoading ? 'Please wait...' : 'Continue to Payment'}
           </button>
         </form>
       )}
     </div>
   );
 };
-
-const BankRow: React.FC<{
-  label: string;
-  value: string;
-  displayValue?: string;
-  copyKey: string;
-  copiedKey: string | null;
-  onCopy: (key: string, value: string) => void;
-  mono?: boolean;
-}> = ({ label, value, displayValue, copyKey, copiedKey, onCopy, mono }) => (
-  <div className="py-3 flex items-center justify-between gap-3">
-    <span className="text-xs font-medium text-[#5A736A]">{label}</span>
-    <div className="flex items-center gap-2 min-w-0">
-      <span
-        className={`text-[#0D3B2E] font-semibold truncate ${
-          mono ? 'font-mono tabular-nums' : ''
-        }`}
-      >
-        {displayValue || value}
-      </span>
-      <button
-        type="button"
-        onClick={() => onCopy(copyKey, value)}
-        aria-label={`Copy ${label}`}
-        className="text-xs font-semibold text-[#1B6650] hover:text-[#0D3B2E] shrink-0 cursor-pointer"
-      >
-        {copiedKey === copyKey ? (
-          <Check className="w-4 h-4" />
-        ) : (
-          <Copy className="w-4 h-4" />
-        )}
-      </button>
-    </div>
-  </div>
-);

@@ -1,13 +1,13 @@
 import crypto from 'crypto';
-import { getAiSuggestion } from './aiSuggest.js';
-import { sendPaymentStatusEmail, sendPrescriptionEmail, sendWelcomeEmail } from './email.js';
+import { getAiSuggestion } from './aiSuggest.ts';
+import { sendPaymentStatusEmail, sendPrescriptionEmail, sendWelcomeEmail } from './email.ts';
 import {
   fetchPublicFirestoreDoc,
   isDecodedAdmin,
   parseFirestoreNumber,
   parseFirestoreString,
   verifyBearerToken,
-} from './firebaseAuth.js';
+} from './firebaseAuth.ts';
 import {
   enforceMethod,
   getBookingIdParam,
@@ -17,7 +17,7 @@ import {
   sendJson,
   type ApiRequest,
   type ApiResponse,
-} from './http.js';
+} from './http.ts';
 import {
   AMOUNT_LOCK_TTL_MS,
   AYURVEEZ_PAYEE_NAME,
@@ -32,16 +32,17 @@ import {
   signQuotePayload,
   verifyQuoteToken,
   verifyYoupiWebhookSignature,
-} from './payments.js';
+} from './payments.ts';
 import {
   acquireAmountLock,
   claimWebhookDelivery,
   getActivePaiseSet,
   getYoupiEvent,
   isRedisConfigured,
+  listYoupiEvents,
   releaseWebhookDelivery,
   saveYoupiEvent,
-} from './redis.js';
+} from './redis.ts';
 
 export async function handleYoupiStatus(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!enforceMethod(req, res, ['GET'])) return;
@@ -380,6 +381,133 @@ export async function handleYoupiGetPayment(req: ApiRequest, res: ApiResponse): 
     const message =
       error instanceof Error ? error.message : 'Unable to read payment status.';
     sendJson(res, 503, { error: message });
+  }
+}
+
+export async function handleYoupiListEvents(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (!enforceMethod(req, res, ['GET'])) return;
+  try {
+    const decoded = await verifyBearerToken(req);
+    if (!isDecodedAdmin(decoded)) {
+      sendJson(res, 403, { error: 'Only the Ayurveez Connect administrator can view gateway transactions.' });
+      return;
+    }
+    const cfg = getYoupiConfig();
+    const syncUrlRaw = (process.env.AYURVEEZ_PG_SYNC_WEBHOOK_URL || '').trim();
+    const syncSecret = (process.env.AYURVEEZ_PG_SYNC_SECRET || '').trim();
+    let syncConfigured = false;
+    let syncHost = '';
+    if (syncUrlRaw && syncSecret) {
+      try {
+        const parsed = new URL(syncUrlRaw);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          syncConfigured = true;
+          syncHost = parsed.host;
+        }
+      } catch {
+        syncConfigured = false;
+      }
+    }
+
+    const events = await listYoupiEvents(100);
+    sendJson(res, 200, {
+      events,
+      redisConfigured: isRedisConfigured(),
+      webhookConfigured: Boolean(cfg.webhookSecret),
+      gatewayConfigured: cfg.configured,
+      gatewayHost: cfg.configured ? cfg.host : '',
+      syncConfigured,
+      syncHost,
+    });
+  } catch (error: unknown) {
+    const message =
+      error instanceof Error ? error.message : 'Unable to load gateway transactions.';
+    sendJson(res, 503, { error: message });
+  }
+}
+
+export async function handleGatewaySync(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (!enforceMethod(req, res, ['POST'])) return;
+  try {
+    const decoded = await verifyBearerToken(req);
+    if (!isDecodedAdmin(decoded)) {
+      sendJson(res, 403, { synced: false, configured: false, message: 'Admin authorization required.' });
+      return;
+    }
+    const syncUrlRaw = (process.env.AYURVEEZ_PG_SYNC_WEBHOOK_URL || '').trim();
+    const syncSecret = (process.env.AYURVEEZ_PG_SYNC_SECRET || '').trim();
+    if (!syncUrlRaw || !syncSecret) {
+      sendJson(res, 200, {
+        synced: false,
+        configured: false,
+        message: 'Two-way sync URL/secret not configured on the server yet.',
+      });
+      return;
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(syncUrlRaw);
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        throw new Error('Invalid protocol');
+      }
+    } catch {
+      sendJson(res, 400, {
+        synced: false,
+        configured: false,
+        message: 'AYURVEEZ_PG_SYNC_WEBHOOK_URL must be a valid HTTP/HTTPS URL.',
+      });
+      return;
+    }
+
+    const body = await parseJsonBody(req);
+    const eventType = typeof body.event === 'string' ? body.event.trim().slice(0, 80) : 'sync.update';
+    const data =
+      body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {};
+
+    const timestamp = String(Date.now());
+    const deliveryId = crypto.randomUUID();
+    const payloadStr = JSON.stringify({
+      businessSlug: 'ayurveez-connect',
+      event: eventType,
+      deliveryId,
+      timestamp: Number(timestamp),
+      data,
+    });
+    const sig = crypto
+      .createHmac('sha256', syncSecret)
+      .update(`${timestamp}.${payloadStr}`)
+      .digest('hex');
+
+    const upstream = await fetch(parsedUrl.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Gateway-Event': eventType,
+        'X-Gateway-Delivery-Id': deliveryId,
+        'X-Gateway-Timestamp': timestamp,
+        'X-Gateway-Signature-V2': `sha256=${sig}`,
+      },
+      body: payloadStr,
+    });
+
+    if (!upstream.ok) {
+      sendJson(res, 502, {
+        synced: false,
+        configured: true,
+        message: `Gateway sync endpoint returned HTTP ${upstream.status}.`,
+      });
+      return;
+    }
+
+    sendJson(res, 200, {
+      synced: true,
+      configured: true,
+      deliveryId,
+      message: 'Synced to AYURVEEZ PAY gateway.',
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Unable to reach gateway sync endpoint.';
+    sendJson(res, 502, { synced: false, configured: true, message });
   }
 }
 

@@ -384,7 +384,10 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                             {apt.patientBmi ? ` · BMI ${apt.patientBmi}` : ''}
                           </p>
                         )}
-                        <p className="text-xs text-[#4A645B]">{apt.symptoms}</p>
+                        <p className="text-xs text-[#4A645B]">
+                          <span className="font-semibold text-[#0D3B2E]">Chief complaint &amp; duration: </span>
+                          {apt.symptoms}
+                        </p>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">

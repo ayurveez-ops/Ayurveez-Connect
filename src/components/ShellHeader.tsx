@@ -19,7 +19,9 @@ import {
   Link2,
   ShieldCheck,
   UserCheck,
-  IndianRupee,
+  Store,
+  Package,
+  CreditCard,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getCopy } from '../lib/i18n';
@@ -39,10 +41,10 @@ export type AppRoute =
   | { view: 'doctor_clinics' }
   | { view: 'doctor_link' }
   | { view: 'consultation'; appointmentId: string }
+  | { view: 'admin_dashboard'; tab?: 'overview' | 'payments' | 'businesses' | 'catalog' }
   | { view: 'admin_pending' }
   | { view: 'admin_all' }
   | { view: 'admin_patients' }
-  | { view: 'admin_payments' }
   | { view: 'privacy' }
   | { view: 'terms' };
 
@@ -79,7 +81,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
   const handleSignIn = async () => {
     setMenuOpen(false);
     const loaded = await signInWithGoogle('patient');
-    if (loaded?.role === 'admin') navigate({ view: 'admin_pending' });
+    if (loaded?.role === 'admin') navigate({ view: 'admin_dashboard', tab: 'overview' });
     else if (loaded?.role === 'doctor') navigate({ view: 'doctor_dashboard' });
   };
 
@@ -120,7 +122,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (role === 'admin') go({ view: 'admin_pending' });
+                  if (role === 'admin') go({ view: 'admin_dashboard', tab: 'overview' });
                   else if (role === 'doctor') go({ view: 'doctor_dashboard' });
                   else go({ view: 'my_appointments' });
                 }}
@@ -158,32 +160,29 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
             onClick={() => setMenuOpen(false)}
           />
           <aside className="relative w-80 max-w-[85vw] h-full bg-[#FAF6EE] text-[#102A22] shadow-2xl flex flex-col border-r border-[#E4D9BE]">
-            <div className="px-5 py-4 bg-[#0D3B2E] text-[#FAF6EE] flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Leaf className="w-5 h-5 text-[#D8B45F]" />
-                <span className="font-display text-xl font-semibold">Ayurveez Connect</span>
+            <div className="px-5 py-4 bg-[#0D3B2E] text-[#FAF6EE] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Leaf className="w-5 h-5 text-[#D8B45F] shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-display text-xl font-semibold leading-tight truncate">
+                    Ayurveez Connect
+                  </div>
+                  {user && profile?.email && (
+                    <div className="text-[11px] text-[#D8B45F] truncate mt-0.5">
+                      {profile.email}
+                    </div>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setMenuOpen(false)}
                 aria-label="Close menu"
-                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#134E3C] cursor-pointer"
+                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#134E3C] cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-
-            {user && profile && (
-              <div className="px-5 py-4 border-b border-[#E4D9BE] bg-[#F2EBD9]/60">
-                <div className="text-sm font-semibold text-[#0D3B2E] truncate">
-                  {profile.displayName}
-                </div>
-                <div className="text-xs text-[#4A645B] truncate">{profile.email}</div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7420] mt-1">
-                  {role} account
-                </div>
-              </div>
-            )}
 
             <nav className="flex-1 overflow-y-auto p-3 space-y-1">
               {role === 'visitor' && (
@@ -227,7 +226,10 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
 
               {role === 'admin' && (
                 <>
-                  <DrawerItem icon={<IndianRupee className="w-4 h-4" />} label="Payments" onClick={() => go({ view: 'admin_payments' })} />
+                  <DrawerItem icon={<LayoutDashboard className="w-4 h-4" />} label="Dashboard" onClick={() => go({ view: 'admin_dashboard', tab: 'overview' })} />
+                  <DrawerItem icon={<CreditCard className="w-4 h-4" />} label="Payment Gateway" onClick={() => go({ view: 'admin_dashboard', tab: 'payments' })} />
+                  <DrawerItem icon={<Store className="w-4 h-4" />} label="Businesses" onClick={() => go({ view: 'admin_dashboard', tab: 'businesses' })} />
+                  <DrawerItem icon={<Package className="w-4 h-4" />} label="Catalog & Services" onClick={() => go({ view: 'admin_dashboard', tab: 'catalog' })} />
                   <DrawerItem icon={<UserCheck className="w-4 h-4" />} label="Pending doctors" onClick={() => go({ view: 'admin_pending' })} />
                   <DrawerItem icon={<ShieldCheck className="w-4 h-4" />} label="All doctors" onClick={() => go({ view: 'admin_all' })} />
                   <DrawerItem icon={<Users className="w-4 h-4" />} label="Patients" onClick={() => go({ view: 'admin_patients' })} />

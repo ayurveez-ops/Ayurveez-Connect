@@ -16,6 +16,15 @@ import {
 import html2canvas from 'html2canvas';
 import type { MedicalAnalysisResult } from '../services/geminiMedical';
 
+export interface PrescriptionDoctorInfo {
+  name?: string;
+  degree?: string;
+  regNumber?: string;
+  clinicName?: string;
+  clinicAddress?: string;
+  clinicPhone?: string;
+}
+
 interface PrescriptionPadViewProps {
   result: MedicalAnalysisResult;
   patientName?: string;
@@ -34,6 +43,15 @@ interface PrescriptionPadViewProps {
   selectedAcharya?: string;
   onBack: () => void;
   onSaveToArchive?: () => void;
+  onApproveAndSend?: () => void | Promise<void>;
+  approveBusy?: boolean;
+  approveLabel?: string;
+  backLabel?: string;
+  dateOverride?: string;
+  doctorInfo?: PrescriptionDoctorInfo;
+  customFooterNote?: string;
+  isEmbedded?: boolean;
+  hideActionBar?: boolean;
   isDark?: boolean;
 }
 
@@ -55,7 +73,24 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
   selectedAcharya = 'charaka',
   onBack,
   onSaveToArchive,
+  onApproveAndSend,
+  approveBusy = false,
+  approveLabel = 'Approve & Send to Patient',
+  backLabel = 'Back to Workspace',
+  dateOverride,
+  doctorInfo,
+  customFooterNote,
+  isEmbedded = false,
+  hideActionBar = false,
 }) => {
+  const clinicBrandName = doctorInfo?.clinicName?.trim() || 'AYURVEEZ HEALTHCARE';
+  const clinicBrandAddress =
+    doctorInfo?.clinicAddress?.trim() ||
+    'Vishnupuri Colony Near Bengali Ashram, Gaya (823001), Bihar, INDIA';
+  const clinicBrandPhone = doctorInfo?.clinicPhone?.trim() || '+91-8271890090';
+  const docDisplayName = doctorInfo?.name?.trim() || 'Dr. Ravi Shankar Kumar';
+  const docDisplayDegree = doctorInfo?.degree?.trim() || 'BAMS (U.A.U, U.K)';
+  const docDisplayReg = doctorInfo?.regNumber?.trim() || '';
   const prescriptionRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -66,8 +101,10 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
   const [mobileScale, setMobileScale] = useState<number>(1);
 
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }, []);
+    if (!isEmbedded) {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  }, [isEmbedded]);
 
   // Automatically compute scale factor so complete A4 page is visible on mobile & tablet/PC
   useEffect(() => {
@@ -87,11 +124,13 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
     return () => window.removeEventListener('resize', updateScale);
   }, [fitToScreen]);
 
-  const currentDate = new Date().toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-  });
+  const currentDate =
+    dateOverride ||
+    new Date().toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    });
 
   // Check if Acharya protocol is active
   const acharyaProto = selectedAcharya
@@ -230,16 +269,16 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
     // Header Left: Clinic Branding
     ctx.fillStyle = '#065f46';
     ctx.font = '900 23px sans-serif';
-    ctx.fillText('AYURVEEZ HEALTHCARE', pad, y);
+    ctx.fillText(clinicBrandName.toUpperCase(), pad, y);
 
     // Header Right: Doctor Name & Qualification
     ctx.textAlign = 'right';
     ctx.fillStyle = '#0f172a';
     ctx.font = '900 17px sans-serif';
-    ctx.fillText('Dr. Ravi Shankar Kumar', width - pad, y - 2);
+    ctx.fillText(docDisplayName, width - pad, y - 2);
     ctx.fillStyle = '#065f46';
     ctx.font = '700 13px sans-serif';
-    ctx.fillText('BAMS (U.A.U, U.K)', width - pad, y + 17);
+    ctx.fillText(docDisplayDegree, width - pad, y + 17);
     ctx.textAlign = 'left';
 
     y += 17;
@@ -250,16 +289,12 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
     y += 17;
     ctx.fillStyle = '#475569';
     ctx.font = '500 11px sans-serif';
-    ctx.fillText(
-      'Address: Vishnupuri Colony Near Bengali Ashram, Gaya (823001), Bihar, INDIA',
-      pad,
-      y
-    );
+    ctx.fillText(`Address: ${clinicBrandAddress}`, pad, y);
 
     y += 15;
     ctx.fillStyle = '#1e293b';
     ctx.font = '700 11px sans-serif';
-    ctx.fillText('Contact / Appointment: +91-8271890090', pad, y);
+    ctx.fillText(`Contact / Appointment: ${clinicBrandPhone}`, pad, y);
 
     y += 14;
     ctx.strokeStyle = '#047857';
@@ -498,7 +533,7 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
     ctx.fillStyle = '#64748b';
     ctx.font = '500 9.5px sans-serif';
     ctx.fillText(
-      'Official Clinical Prescription • Ayurveez Healthcare, Gaya (+91-8271890090)',
+      `Official Clinical Prescription • ${clinicBrandName} (${clinicBrandPhone})`,
       pad,
       footerY
     );
@@ -506,10 +541,14 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
     ctx.textAlign = 'right';
     ctx.fillStyle = '#0f172a';
     ctx.font = '800 12.5px sans-serif';
-    ctx.fillText('Dr. Ravi Shankar Kumar', width - pad, footerY - 4);
+    ctx.fillText(docDisplayName, width - pad, footerY - 4);
     ctx.fillStyle = '#065f46';
     ctx.font = '700 10.5px sans-serif';
-    ctx.fillText('BAMS (U.A.U, U.K) • Authorized Signatory', width - pad, footerY + 11);
+    ctx.fillText(
+      `${docDisplayDegree}${docDisplayReg ? ` • Reg: ${docDisplayReg}` : ' • Authorized Signatory'}`,
+      width - pad,
+      footerY + 11
+    );
     ctx.textAlign = 'left';
 
     return canvas;
@@ -731,8 +770,8 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
-          title: `Ayurveez Healthcare Prescription - ${diseaseInput}`,
-          text: `Prescription for ${diseaseInput} by Dr. Ravi Shankar Kumar, BAMS`,
+          title: `${clinicBrandName} Prescription - ${diseaseInput}`,
+          text: `Prescription for ${diseaseInput} by ${docDisplayName}, ${docDisplayDegree}`,
         });
       } else {
         handleDirectDownloadFromModal();
@@ -743,73 +782,87 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen pb-20 pt-2 sm:pt-4 px-1.5 sm:px-4 space-y-3">
+    <div className={`${isEmbedded ? 'pb-4 pt-1' : 'min-h-screen pb-20 pt-2 sm:pt-4'} px-1.5 sm:px-4 space-y-3`}>
       {/* Top Action Bar (Non-printable) */}
-      <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 print:hidden flex-wrap px-1">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-all shadow-2xs"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Workspace</span>
-        </button>
-
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {/* Mobile Fit-to-Page Toggle */}
+      {!hideActionBar && (
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 print:hidden flex-wrap px-1">
           <button
             type="button"
-            onClick={() => setFitToScreen(!fitToScreen)}
-            className="sm:hidden inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
-            title="Toggle Full Page Fit vs Zoom Mode"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-all shadow-2xs"
           >
-            {fitToScreen ? (
-              <>
-                <Maximize2 className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Zoom 100%</span>
-              </>
-            ) : (
-              <>
-                <Minimize2 className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Fit Full Page</span>
-              </>
-            )}
+            <ArrowLeft className="w-4 h-4" />
+            <span>{backLabel}</span>
           </button>
 
-          {onSaveToArchive && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Mobile Fit-to-Page Toggle */}
             <button
               type="button"
-              onClick={() => {
-                onSaveToArchive();
-                setArchivedSuccess(true);
-              }}
+              onClick={() => setFitToScreen(!fitToScreen)}
+              className="sm:hidden inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
+              title="Toggle Full Page Fit vs Zoom Mode"
+            >
+              {fitToScreen ? (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Zoom 100%</span>
+                </>
+              ) : (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Fit Full Page</span>
+                </>
+              )}
+            </button>
+
+            {onSaveToArchive && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveToArchive();
+                  setArchivedSuccess(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors"
+              >
+                <BookmarkCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>{archivedSuccess ? 'Saved to Archive' : 'Save to Archive'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => window.print()}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors"
             >
-              <BookmarkCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-              <span>{archivedSuccess ? 'Saved to Archive' : 'Save to Archive'}</span>
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Print / PDF</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Print / PDF</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleSaveToGallery}
+              disabled={isSaving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 hover:opacity-90 text-white dark:text-slate-900 text-xs font-semibold cursor-pointer transition-opacity disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isSaving ? 'Exporting...' : 'Download PNG'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleSaveToGallery}
-            disabled={isSaving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer transition-colors disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{isSaving ? 'Exporting...' : 'Download PNG'}</span>
-          </button>
+            {onApproveAndSend && (
+              <button
+                type="button"
+                onClick={onApproveAndSend}
+                disabled={approveBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer transition-colors disabled:opacity-60"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{approveBusy ? 'Saving...' : approveLabel}</span>
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {savedSuccess && (
         <div className="max-w-4xl mx-auto p-3 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2 print:hidden animate-in fade-in">
@@ -915,6 +968,7 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
         >
           <div
             ref={prescriptionRef}
+            data-medicos-rx-sheet="true"
             className="w-full bg-white text-slate-900 rounded-2xl sm:rounded-3xl p-4 sm:p-7 md:p-9 shadow-xl border border-slate-200 relative overflow-hidden"
             style={{ fontFamily: '"Merriweather", "Georgia", serif' }}
           >
@@ -936,7 +990,7 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
                     </div>
                     <div>
                       <h1 className="text-base sm:text-xl md:text-2xl font-black tracking-wide text-emerald-800 uppercase font-sans leading-tight">
-                        AYURVEEZ HEALTHCARE
+                        {clinicBrandName}
                       </h1>
                       <p className="text-[9.5px] sm:text-[11px] font-semibold text-slate-600 tracking-wider font-sans uppercase">
                         Classical Ayurvedic Clinic, Panchakarma &amp; Research Center
@@ -947,13 +1001,11 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
                   <div className="pt-1 text-[9.5px] sm:text-[11px] text-slate-600 space-y-0.5 font-sans">
                     <p className="flex items-center gap-1">
                       <MapPin className="w-3 h-3 text-emerald-700 shrink-0" />
-                      <span>
-                        Vishnupuri Colony Near Bengali Ashram, Gaya (823001), Bihar, INDIA
-                      </span>
+                      <span>{clinicBrandAddress}</span>
                     </p>
                     <p className="flex items-center gap-1 font-bold text-slate-800">
                       <Phone className="w-3 h-3 text-emerald-700 shrink-0" />
-                      <span>Contact / Appointment: +91-8271890090</span>
+                      <span>Contact / Appointment: {clinicBrandPhone}</span>
                     </p>
                   </div>
                 </div>
@@ -961,11 +1013,16 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
                 {/* Doctor Details */}
                 <div className="text-right space-y-0.5 shrink-0 font-sans">
                   <h2 className="text-xs sm:text-base font-black text-slate-900">
-                    Dr. Ravi Shankar Kumar
+                    {docDisplayName}
                   </h2>
                   <p className="text-[10px] sm:text-xs font-bold text-emerald-800">
-                    BAMS (U.A.U, U.K)
+                    {docDisplayDegree}
                   </p>
+                  {docDisplayReg && (
+                    <p className="text-[9px] sm:text-[10px] font-semibold text-slate-500">
+                      Reg: {docDisplayReg}
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -1274,7 +1331,8 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
                     <strong>Clinical Note:</strong> Follow regular follow-up in 14 days or as advised.
                   </p>
                   <p className="text-[8.5px] sm:text-[9px] text-slate-400 mt-1 font-mono leading-tight">
-                    Note: this is computer generated suggestion and not prescription please consult to your nearest doctor before taking these medications.
+                    {customFooterNote ||
+                      'Note: this is computer generated suggestion and not prescription please consult to your nearest doctor before taking these medications.'}
                   </p>
                 </div>
 
@@ -1282,13 +1340,13 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
                 <div className="text-right space-y-0.5 shrink-0">
                   <div className="w-28 sm:w-36 h-6 sm:h-8 border-b border-dashed border-slate-400 ml-auto" />
                   <p className="font-extrabold text-[11px] sm:text-xs text-slate-900">
-                    Dr. Ravi Shankar Kumar
+                    {docDisplayName}
                   </p>
                   <p className="text-[9px] sm:text-[9.5px] font-semibold text-emerald-800">
-                    BAMS (U.A.U, U.K)
+                    {docDisplayDegree}
                   </p>
                   <p className="text-[8px] sm:text-[8.5px] text-slate-500">
-                    Ayurveez Healthcare, Gaya
+                    {docDisplayReg ? `Reg: ${docDisplayReg}` : 'Ayurveez Healthcare, Gaya'}
                   </p>
                 </div>
               </div>

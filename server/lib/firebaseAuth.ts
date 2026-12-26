@@ -2,7 +2,7 @@ import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import fs from 'fs';
 import path from 'path';
-import { getHeader, type ApiRequest } from './http.js';
+import { getHeader, type ApiRequest } from './http.ts';
 
 export const ADMIN_EMAIL = 'ayurveez@gmail.com';
 

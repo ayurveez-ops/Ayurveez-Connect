@@ -17,6 +17,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   AMOUNT_LOCK_HOURS,
+  AYURVEEZ_PAY_CONFIG,
   AYURVEEZ_PAYMENT_DETAILS,
   buildLockId,
   slugifyDoctorName,
@@ -25,6 +26,8 @@ import {
   type Appointment,
   type AppointmentStatus,
   type ApprovalStatus,
+  type CatalogProduct,
+  type CatalogProductCategory,
   type ClinicInfo,
   type DoctorPrivate,
   type DoctorPublic,
@@ -484,6 +487,12 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     bankName: AYURVEEZ_PAYMENT_DETAILS.bankName,
     accountNumber: AYURVEEZ_PAYMENT_DETAILS.accountNumber,
     ifscCode: AYURVEEZ_PAYMENT_DETAILS.ifscCode,
+    businessName: AYURVEEZ_PAY_CONFIG.businessName,
+    businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
+    websiteUrl: AYURVEEZ_PAY_CONFIG.websiteUrl,
+    supportEmail: AYURVEEZ_PAYMENT_DETAILS.supportEmail,
+    gatewayBaseUrl: AYURVEEZ_PAY_CONFIG.baseUrl,
+    verificationMode: 'manual_bank',
   };
   try {
     const snap = await getDoc(doc(db, 'settings', 'platform'));
@@ -492,6 +501,8 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     return {
       ...defaults,
       ...data,
+      businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
+      verificationMode: 'manual_bank',
       platformFeePct:
         typeof data.platformFeePct === 'number' && Number.isFinite(data.platformFeePct)
           ? data.platformFeePct
@@ -506,21 +517,186 @@ export async function adminUpdatePlatformFeePct(
   platformFeePct: number,
   adminEmail: string
 ): Promise<void> {
-  const pct = Math.max(0, Math.min(50, Math.round(Number(platformFeePct) * 100) / 100));
+  const existing = await getPlatformSettings();
+  await adminUpdatePlatformSettings({ ...existing, platformFeePct }, adminEmail);
+}
+
+export async function adminUpdatePlatformSettings(
+  updates: {
+    platformFeePct: number;
+    upiId?: string;
+    accountName?: string;
+    bankName?: string;
+    accountNumber?: string;
+    ifscCode?: string;
+    businessName?: string;
+    websiteUrl?: string;
+    supportEmail?: string;
+    gatewayBaseUrl?: string;
+  },
+  adminEmail: string
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const pct = Math.max(0, Math.min(50, Math.round(Number(updates.platformFeePct) * 100) / 100));
   const path = 'settings/platform';
   try {
     await setDoc(doc(db, 'settings', 'platform'), {
       platformFeePct: pct,
-      upiId: AYURVEEZ_PAYMENT_DETAILS.upiId,
-      accountName: AYURVEEZ_PAYMENT_DETAILS.accountName,
-      bankName: AYURVEEZ_PAYMENT_DETAILS.bankName,
-      accountNumber: AYURVEEZ_PAYMENT_DETAILS.accountNumber,
-      ifscCode: AYURVEEZ_PAYMENT_DETAILS.ifscCode,
+      upiId: (updates.upiId ?? AYURVEEZ_PAYMENT_DETAILS.upiId).trim().slice(0, 100),
+      accountName: (updates.accountName ?? AYURVEEZ_PAYMENT_DETAILS.accountName).trim().slice(0, 120),
+      bankName: (updates.bankName ?? AYURVEEZ_PAYMENT_DETAILS.bankName).trim().slice(0, 120),
+      accountNumber: (updates.accountNumber ?? AYURVEEZ_PAYMENT_DETAILS.accountNumber).trim().slice(0, 40),
+      ifscCode: (updates.ifscCode ?? AYURVEEZ_PAYMENT_DETAILS.ifscCode).trim().toUpperCase().slice(0, 20),
+      businessName: (updates.businessName ?? AYURVEEZ_PAY_CONFIG.businessName).trim().slice(0, 120),
+      businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
+      websiteUrl: (updates.websiteUrl ?? AYURVEEZ_PAY_CONFIG.websiteUrl).trim().slice(0, 240),
+      supportEmail: (updates.supportEmail ?? AYURVEEZ_PAYMENT_DETAILS.supportEmail).trim().slice(0, 200),
+      gatewayBaseUrl: (updates.gatewayBaseUrl ?? AYURVEEZ_PAY_CONFIG.baseUrl)
+        .trim()
+        .replace(/\/+$/, '')
+        .slice(0, 240),
+      verificationMode: 'manual_bank',
       updatedBy: adminEmail.trim().slice(0, 200),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Ayurveez Connect Catalog Products (/catalog_products/{productId})
+// -----------------------------------------------------------------------------
+export async function listAllCatalogProductsForAdmin(): Promise<CatalogProduct[]> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const path = 'catalog_products';
+  try {
+    const q = query(
+      collection(db, path),
+      where('businessSlug', '==', AYURVEEZ_PAY_CONFIG.businessSlug),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as CatalogProduct)
+      .sort((a, b) => a.title.localeCompare(b.title));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function listActiveCatalogProducts(): Promise<CatalogProduct[]> {
+  const path = 'catalog_products';
+  try {
+    const q = query(
+      collection(db, path),
+      where('businessSlug', '==', AYURVEEZ_PAY_CONFIG.businessSlug),
+      where('active', '==', true),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as CatalogProduct);
+  } catch {
+    return [];
+  }
+}
+
+export async function adminSaveCatalogProduct(input: {
+  productId: string;
+  title: string;
+  description?: string;
+  category: CatalogProductCategory;
+  priceInr: number;
+  active: boolean;
+  isNew: boolean;
+}): Promise<CatalogProduct> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const cleanId = input.productId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  if (cleanId.length < 2) {
+    throw new Error('Product ID must be at least 2 characters (letters, numbers, _ or -).');
+  }
+  const cleanTitle = input.title.trim().slice(0, 140);
+  if (cleanTitle.length < 2) {
+    throw new Error('Product title must be at least 2 characters.');
+  }
+  const cleanPrice = Math.round(Number(input.priceInr) * 100) / 100;
+  if (!Number.isFinite(cleanPrice) || cleanPrice < 1 || cleanPrice > 500000) {
+    throw new Error('Price must be between ₹1 and ₹5,00,000.');
+  }
+  const cleanDesc = (input.description || '').trim().slice(0, 600);
+  const path = `catalog_products/${cleanId}`;
+  const ref = doc(db, 'catalog_products', cleanId);
+
+  try {
+    if (!input.isNew) {
+      await updateDoc(ref, {
+        title: cleanTitle,
+        description: cleanDesc,
+        category: input.category,
+        priceInr: cleanPrice,
+        active: Boolean(input.active),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        productId: cleanId,
+        businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
+        title: cleanTitle,
+        description: cleanDesc,
+        category: input.category,
+        priceInr: cleanPrice,
+        active: Boolean(input.active),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      productId: cleanId,
+      businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
+      title: cleanTitle,
+      description: cleanDesc,
+      category: input.category,
+      priceInr: cleanPrice,
+      active: Boolean(input.active),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function adminToggleCatalogProductActive(
+  productId: string,
+  active: boolean
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const path = `catalog_products/${productId}`;
+  try {
+    await updateDoc(doc(db, 'catalog_products', productId), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteCatalogProduct(productId: string): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const path = `catalog_products/${productId}`;
+  try {
+    await deleteDoc(doc(db, 'catalog_products', productId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
@@ -695,6 +871,93 @@ export async function getYoupiPaymentStatus(
   }
 }
 
+export interface GatewayEventItem {
+  bookingId: string;
+  ownerUid?: string;
+  sessionId?: string;
+  event?: string;
+  deliveryId?: string;
+  status: string;
+  utr?: string;
+  amountPaise?: number;
+  amountMismatch?: boolean;
+  updatedAtMs: number;
+}
+
+export interface GatewayEventsResponse {
+  events: GatewayEventItem[];
+  redisConfigured: boolean;
+  webhookConfigured: boolean;
+  gatewayConfigured: boolean;
+  gatewayHost: string;
+  syncConfigured: boolean;
+  syncHost: string;
+}
+
+export async function listGatewayEventsForAdmin(): Promise<GatewayEventsResponse> {
+  const empty: GatewayEventsResponse = {
+    events: [],
+    redisConfigured: false,
+    webhookConfigured: false,
+    gatewayConfigured: false,
+    gatewayHost: '',
+    syncConfigured: false,
+    syncHost: '',
+  };
+  const currentUser = auth.currentUser;
+  if (!currentUser) return empty;
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/youpi/events', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return empty;
+    const data = (await res.json()) as Partial<GatewayEventsResponse>;
+    return {
+      events: Array.isArray(data.events) ? data.events : [],
+      redisConfigured: Boolean(data.redisConfigured),
+      webhookConfigured: Boolean(data.webhookConfigured),
+      gatewayConfigured: Boolean(data.gatewayConfigured),
+      gatewayHost: typeof data.gatewayHost === 'string' ? data.gatewayHost : '',
+      syncConfigured: Boolean(data.syncConfigured),
+      syncHost: typeof data.syncHost === 'string' ? data.syncHost : '',
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export async function pushGatewaySyncEvent(
+  event: string,
+  data: Record<string, unknown>
+): Promise<{ synced: boolean; configured: boolean; message: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return { synced: false, configured: false, message: 'Not signed in.' };
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/gateway/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ event, data }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      synced?: boolean;
+      configured?: boolean;
+      message?: string;
+    };
+    return {
+      synced: Boolean(res.ok && json.synced),
+      configured: Boolean(json.configured),
+      message: typeof json.message === 'string' ? json.message : 'Sync completed.',
+    };
+  } catch {
+    return { synced: false, configured: false, message: 'Network error during sync.' };
+  }
+}
+
 export interface BookAppointmentInput {
   doctor: DoctorPublic;
   clinic: ClinicInfo | null;
@@ -736,124 +999,202 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
     throw new Error('Please agree to receive booking updates on email and WhatsApp.');
   }
 
+  const withTimeout = <T,>(promise: Promise<T>, ms: number, msg: string): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error(msg)), ms);
+      promise.then(
+        (val) => {
+          window.clearTimeout(timer);
+          resolve(val);
+        },
+        (err) => {
+          window.clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+
   try {
-    return await runTransaction(db, async (tx) => {
-      const [existingLock, existingAmountLock] = await Promise.all([
-        tx.get(lockRef),
-        tx.get(amountLockRef),
-      ]);
-      if (existingLock.exists()) {
-        throw new Error('This slot has just been booked. Please pick another time.');
-      }
-      if (existingAmountLock.exists()) {
-        const amtData = existingAmountLock.data() as AmountLock;
-        const exp = amtData.expiresAt as { toMillis?: () => number } | undefined;
-        const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
-        if (expMs > Date.now()) {
+    return await withTimeout(
+      runTransaction(db, async (tx) => {
+        // Sequential reads inside transaction for maximum compatibility across Firestore editions
+        const existingApt = await tx.get(aptRef);
+        if (existingApt.exists()) {
+          const aptData = existingApt.data() as Appointment;
+          if (aptData.patientId === input.patientId) {
+            return aptData;
+          }
           throw new Error(
-            'Another booking just claimed this exact paise amount. Please go back and continue to payment again to get a new amount.'
+            'This booking ID has already been submitted. Please go back and request a new payment amount.'
           );
         }
-      }
 
-      const now = serverTimestamp();
-      const serverExpMs = Number(quote.expiresAtMs);
-      const targetExpMs =
-        Number.isFinite(serverExpMs) && serverExpMs > 0
-          ? serverExpMs
-          : Date.now() + AMOUNT_LOCK_HOURS * 60 * 60 * 1000;
-      const expiresAt = Timestamp.fromMillis(targetExpMs);
+        const existingLock = await tx.get(lockRef);
+        if (existingLock.exists()) {
+          throw new Error('This slot has just been booked. Please pick another time.');
+        }
 
-      const safeRoundedRupees = Math.max(0, Math.min(100000, Math.round(Number(quote.roundedBaseRupees) || 0)));
-      const safeUniquePaise = Math.max(1, Math.min(99, Math.round(Number(quote.uniquePaise) || 1)));
-      const safeAmountPaise = Math.max(1, Math.min(10000099, Math.round(Number(quote.amountPaise) || safeRoundedRupees * 100 + safeUniquePaise)));
-      const safeConsultationFee = Math.max(0, Math.min(50000, Number(quote.consultationFee) || 0));
-      const safePlatformFeePct = Math.max(0, Math.min(50, Number(quote.platformFeePct) || 0));
-      const safePlatformFee = Math.max(0, Math.min(25000, Number(quote.platformFee) || 0));
-      const safeRoundUpDiff = Math.max(0, Math.min(1, Number(quote.roundUpDiff) || 0));
-      const safeMatchingAmount = Math.max(0, Math.min(2, Number(quote.matchingAmount) || safeUniquePaise / 100));
-      const safeTotalPayable = Math.max(0, Math.min(100000, Number(quote.totalPayable) || safeAmountPaise / 100));
+        const existingAmountLock = await tx.get(amountLockRef);
+        if (existingAmountLock.exists()) {
+          const amtData = existingAmountLock.data() as AmountLock;
+          const exp = amtData.expiresAt as { toMillis?: () => number } | undefined;
+          const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
+          if (amtData.bookingId !== bookingId && expMs > Date.now()) {
+            throw new Error(
+              'Another booking just claimed this exact paise amount. Please go back and continue to payment again to get a new amount.'
+            );
+          }
+        }
 
-      tx.set(lockRef, {
-        doctorId: input.doctor.doctorId,
-        date: input.date,
-        slot: input.slot.trim().slice(0, 30),
-        active: true,
-        createdAt: now,
-      });
+        const now = serverTimestamp();
+        const nowMs = Date.now();
+        const minExpMs = nowMs + 60 * 1000;
+        const maxExpMs = nowMs + AMOUNT_LOCK_HOURS * 60 * 60 * 1000;
+        const serverExpMs = Number(quote.expiresAtMs);
+        const targetExpMs =
+          Number.isFinite(serverExpMs) && serverExpMs > minExpMs
+            ? Math.min(serverExpMs, maxExpMs)
+            : maxExpMs;
+        const expiresAt = Timestamp.fromMillis(targetExpMs);
 
-      tx.set(amountLockRef, {
-        roundedRupees: safeRoundedRupees,
-        paise: safeUniquePaise,
-        amountPaise: safeAmountPaise,
-        bookingId,
-        expiresAt,
-        createdAt: now,
-      });
+        const safeRoundedRupees = Math.max(
+          0,
+          Math.min(100000, Math.round(Number(quote.roundedBaseRupees) || 0))
+        );
+        const safeUniquePaise = Math.max(
+          1,
+          Math.min(99, Math.round(Number(quote.uniquePaise) || 1))
+        );
+        const safeAmountPaise = Math.max(
+          1,
+          Math.min(
+            10000099,
+            Math.round(Number(quote.amountPaise) || safeRoundedRupees * 100 + safeUniquePaise)
+          )
+        );
+        const safeConsultationFee = Math.max(
+          0,
+          Math.min(50000, Number(quote.consultationFee) || 0)
+        );
+        const safePlatformFeePct = Math.max(
+          0,
+          Math.min(50, Number(quote.platformFeePct) || 0)
+        );
+        const safePlatformFee = Math.max(0, Math.min(25000, Number(quote.platformFee) || 0));
+        const safeRoundUpDiff = Math.max(0, Math.min(1, Number(quote.roundUpDiff) || 0));
+        const safeMatchingAmount = Math.max(
+          0,
+          Math.min(2, Number(quote.matchingAmount) || safeUniquePaise / 100)
+        );
+        const safeTotalPayable = Math.max(
+          0,
+          Math.min(100000, Number(quote.totalPayable) || safeAmountPaise / 100)
+        );
 
-      const isClinic = input.consultationMode === 'clinic' && input.clinic;
-      const record: Record<string, unknown> = {
-        appointmentId,
-        bookingId,
-        lockId,
-        amountLockId: amountLockId.slice(0, 64),
-        doctorId: input.doctor.doctorId,
-        doctorName: input.doctor.name.trim().slice(0, 120),
-        doctorSlug: input.doctor.slug,
-        consultationMode: input.consultationMode,
-        clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
-        clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
-        clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
-        patientId: input.patientId,
-        patientName: input.patientName.trim().slice(0, 120),
-        patientEmail: input.patientEmail.trim().toLowerCase().slice(0, 200),
-        patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
-        whatsappNumber: cleanWhatsapp,
-        messageConsent: true,
-        patientAge: Math.max(0, Math.min(120, Math.round(input.patientAge))),
-        patientGender: input.patientGender,
-        symptoms: input.symptoms.trim().slice(0, 1000),
-        medicalHistory: input.medicalHistory.trim().slice(0, 1000),
-        consentGiven: true,
-        date: input.date,
-        slot: input.slot.trim().slice(0, 30),
-        status: 'payment_pending' as AppointmentStatus,
-        consultationLink: '',
-        paymentStatus: 'pending',
-        consultationFee: safeConsultationFee,
-        platformFeePct: safePlatformFeePct,
-        platformFee: safePlatformFee,
-        roundUpDiff: safeRoundUpDiff,
-        uniquePaise: safeUniquePaise,
-        matchingAmount: safeMatchingAmount,
-        totalPayable: safeTotalPayable,
-        amountPaise: safeAmountPaise,
-        paymentSubmittedAt: now,
-        verificationEmailStatus: 'not_sent',
-        rejectionEmailStatus: 'not_sent',
-        payoutStatus: 'unpaid',
-        payoutAmount: safeConsultationFee,
-        payoutReference: '',
-        payoutDate: '',
-        createdAt: now,
-        updatedAt: now,
-      };
-      if (input.patientHeightCm !== undefined && Number.isFinite(input.patientHeightCm) && input.patientHeightCm > 0) {
-        record.patientHeightCm = Math.max(0, Math.min(300, Math.round(input.patientHeightCm * 10) / 10));
-      }
-      if (input.patientWeightKg !== undefined && Number.isFinite(input.patientWeightKg) && input.patientWeightKg > 0) {
-        record.patientWeightKg = Math.max(0, Math.min(400, Math.round(input.patientWeightKg * 10) / 10));
-      }
-      if (input.patientBmi !== undefined && Number.isFinite(input.patientBmi) && input.patientBmi > 0) {
-        record.patientBmi = Math.max(0, Math.min(150, Math.round(input.patientBmi * 10) / 10));
-      }
-      tx.set(aptRef, record);
-      return record as unknown as Appointment;
-    });
+        tx.set(lockRef, {
+          doctorId: input.doctor.doctorId,
+          date: input.date,
+          slot: input.slot.trim().slice(0, 30),
+          active: true,
+          createdAt: now,
+        });
+
+        tx.set(amountLockRef, {
+          roundedRupees: safeRoundedRupees,
+          paise: safeUniquePaise,
+          amountPaise: safeAmountPaise,
+          bookingId,
+          expiresAt,
+          createdAt: now,
+        });
+
+        const isClinic = input.consultationMode === 'clinic' && input.clinic;
+        const record: Record<string, unknown> = {
+          appointmentId,
+          bookingId,
+          lockId,
+          amountLockId: amountLockId.slice(0, 64),
+          doctorId: input.doctor.doctorId,
+          doctorName: input.doctor.name.trim().slice(0, 120),
+          doctorSlug: input.doctor.slug,
+          consultationMode: input.consultationMode,
+          clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
+          clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
+          clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
+          patientId: input.patientId,
+          patientName: input.patientName.trim().slice(0, 120),
+          patientEmail: input.patientEmail.trim().toLowerCase().slice(0, 200),
+          patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
+          whatsappNumber: cleanWhatsapp,
+          messageConsent: true,
+          patientAge: Math.max(0, Math.min(120, Math.round(input.patientAge))),
+          patientGender: input.patientGender,
+          symptoms: input.symptoms.trim().slice(0, 1000),
+          medicalHistory: input.medicalHistory.trim().slice(0, 1000),
+          consentGiven: true,
+          date: input.date,
+          slot: input.slot.trim().slice(0, 30),
+          status: 'payment_pending' as AppointmentStatus,
+          consultationLink: '',
+          paymentStatus: 'pending',
+          consultationFee: safeConsultationFee,
+          platformFeePct: safePlatformFeePct,
+          platformFee: safePlatformFee,
+          roundUpDiff: safeRoundUpDiff,
+          uniquePaise: safeUniquePaise,
+          matchingAmount: safeMatchingAmount,
+          totalPayable: safeTotalPayable,
+          amountPaise: safeAmountPaise,
+          paymentSubmittedAt: now,
+          verificationEmailStatus: 'not_sent',
+          rejectionEmailStatus: 'not_sent',
+          payoutStatus: 'unpaid',
+          payoutAmount: safeConsultationFee,
+          payoutReference: '',
+          payoutDate: '',
+          createdAt: now,
+          updatedAt: now,
+        };
+        if (
+          input.patientHeightCm !== undefined &&
+          Number.isFinite(input.patientHeightCm) &&
+          input.patientHeightCm > 0
+        ) {
+          record.patientHeightCm = Math.max(
+            0,
+            Math.min(300, Math.round(input.patientHeightCm * 10) / 10)
+          );
+        }
+        if (
+          input.patientWeightKg !== undefined &&
+          Number.isFinite(input.patientWeightKg) &&
+          input.patientWeightKg > 0
+        ) {
+          record.patientWeightKg = Math.max(
+            0,
+            Math.min(400, Math.round(input.patientWeightKg * 10) / 10)
+          );
+        }
+        if (
+          input.patientBmi !== undefined &&
+          Number.isFinite(input.patientBmi) &&
+          input.patientBmi > 0
+        ) {
+          record.patientBmi = Math.max(0, Math.min(150, Math.round(input.patientBmi * 10) / 10));
+        }
+        tx.set(aptRef, record);
+        return record as unknown as Appointment;
+      }),
+      20000,
+      'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
+    );
   } catch (err) {
     if (
       err instanceof Error &&
-      (err.message.includes('just been booked') || err.message.includes('exact paise amount'))
+      (err.message.includes('just been booked') ||
+        err.message.includes('exact paise amount') ||
+        err.message.includes('already been submitted') ||
+        err.message.includes('timed out'))
     ) {
       throw err;
     }
@@ -1219,6 +1560,11 @@ export async function savePrescriptionRecord(payload: {
   dietAdvice: string;
   lifestyleAdvice: string;
   aiDraftUsed: boolean;
+  prakriti?: string;
+  agni?: string;
+  kostha?: string;
+  selectedAcharya?: string;
+  medicosData?: string;
   status: 'draft' | 'approved';
 }): Promise<Prescription> {
   const prescriptionId = payload.existingId || makeId('rx');
@@ -1235,6 +1581,23 @@ export async function savePrescriptionRecord(payload: {
       duration: m.duration.trim().slice(0, 80),
     }));
 
+  const safeMedicosFields: Record<string, string> = {};
+  if (typeof payload.prakriti === 'string' && payload.prakriti.trim()) {
+    safeMedicosFields.prakriti = payload.prakriti.trim().slice(0, 120);
+  }
+  if (typeof payload.agni === 'string' && payload.agni.trim()) {
+    safeMedicosFields.agni = payload.agni.trim().slice(0, 80);
+  }
+  if (typeof payload.kostha === 'string' && payload.kostha.trim()) {
+    safeMedicosFields.kostha = payload.kostha.trim().slice(0, 80);
+  }
+  if (typeof payload.selectedAcharya === 'string' && payload.selectedAcharya.trim()) {
+    safeMedicosFields.selectedAcharya = payload.selectedAcharya.trim().slice(0, 60);
+  }
+  if (typeof payload.medicosData === 'string' && payload.medicosData.length > 0 && payload.medicosData.length <= 120000) {
+    safeMedicosFields.medicosData = payload.medicosData;
+  }
+
   try {
     if (payload.existingId) {
       await updateDoc(rxRef, {
@@ -1244,6 +1607,7 @@ export async function savePrescriptionRecord(payload: {
         dietAdvice: payload.dietAdvice.trim().slice(0, 1500),
         lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
         aiDraftUsed: payload.aiDraftUsed,
+        ...safeMedicosFields,
         status: payload.status,
         clinicName: (payload.appointment.clinicName || payload.doctor.clinics[0]?.name || '').slice(0, 160),
         clinicAddress: (payload.appointment.clinicAddress || payload.doctor.clinics[0]?.address || '').slice(0, 300),
@@ -1279,6 +1643,7 @@ export async function savePrescriptionRecord(payload: {
       dietAdvice: payload.dietAdvice.trim().slice(0, 1500),
       lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
       aiDraftUsed: payload.aiDraftUsed,
+      ...safeMedicosFields,
       status: payload.status,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
