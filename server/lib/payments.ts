@@ -15,6 +15,45 @@ export function getPublicSiteUrl(): string {
 }
 
 /**
+ * Validates an outbound webhook/sync URL to prevent targeting loopback, private,
+ * or link-local metadata addresses. Enforces HTTPS in production.
+ */
+export function validateSafeExternalUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; error: string } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return { ok: false, error: 'URL is empty.' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'URL is not valid.' };
+  }
+  const isProd = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
+  if (parsed.protocol !== 'https:' && (isProd || parsed.protocol !== 'http:')) {
+    return { ok: false, error: isProd ? 'Only HTTPS URLs are allowed in production.' : 'Only HTTP/HTTPS URLs are allowed.' };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('169.254.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('fe80:')
+  ) {
+    return { ok: false, error: 'Target host must be a public address.' };
+  }
+  return { ok: true, url: parsed };
+}
+
+/**
  * Strictly requires PAYMENT_QUOTE_SECRET from environment variables.
  * Never falls back to a random per-instance secret (which breaks stateless serverless verification).
  */

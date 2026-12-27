@@ -9,6 +9,7 @@ import {
   MapPin,
   AlertCircle,
   Video,
+  Phone,
   Building2,
   Copy,
   Check,
@@ -27,9 +28,11 @@ import {
   AYURVEEZ_PAY_CONFIG,
   buildAyurveezPayCheckoutUrl,
   calculateBmi,
+  formatConsultationModeLabel,
   formatDisplayDate,
   formatInr,
   getMaxBookingIso,
+  getScheduleForMode,
   getTodayIso,
   getWeekdayShort,
   isAfterMaxBookingDate,
@@ -40,7 +43,9 @@ import {
   MIN_BOOKING_LEAD_HOURS,
   toIsoDate,
   type Appointment,
+  type ConsultationMode,
   type DoctorPublic,
+  type OnlineCallType,
   type PaymentQuote,
   type PlatformSettings,
 } from '../lib/types';
@@ -54,7 +59,8 @@ interface DoctorBookingPageProps {
 interface CheckoutDraft {
   selectedDate: string;
   selectedSlot: string;
-  consultationMode: 'online' | 'clinic';
+  consultationMode: ConsultationMode;
+  onlineCallType?: OnlineCallType;
   selectedClinicIdx: number;
   patientName: string;
   patientEmail: string;
@@ -66,6 +72,8 @@ interface CheckoutDraft {
   patientHeightIn: string;
   patientWeightKg: string;
   patientGender: 'Female' | 'Male' | 'Other';
+  visitType?: 'new' | 'follow_up';
+  symptomDuration?: string;
   symptoms: string;
   medicalHistory: string;
   consentGiven: boolean;
@@ -123,7 +131,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const [takenSlots, setTakenSlots] = useState<string[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState('');
-  const [consultationMode, setConsultationMode] = useState<'online' | 'clinic'>('online');
+  const [consultationMode, setConsultationMode] = useState<ConsultationMode>('online');
+  const [onlineCallType, setOnlineCallType] = useState<OnlineCallType>('video');
   const [selectedClinicIdx, setSelectedClinicIdx] = useState(0);
 
   const [patientName, setPatientName] = useState(profile?.displayName || user?.displayName || '');
@@ -140,6 +149,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const [patientGender, setPatientGender] = useState<'Female' | 'Male' | 'Other'>(
     (profile?.gender as 'Female' | 'Male' | 'Other') || 'Female'
   );
+  const [visitType, setVisitType] = useState<'new' | 'follow_up'>('new');
+  const [symptomDuration, setSymptomDuration] = useState('');
   const [symptoms, setSymptoms] = useState('');
   const [medicalHistory, setMedicalHistory] = useState('');
   const [consentGiven, setConsentGiven] = useState(false);
@@ -166,6 +177,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         selectedDate,
         selectedSlot,
         consultationMode,
+        onlineCallType,
         selectedClinicIdx,
         patientName,
         patientEmail,
@@ -177,6 +189,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         patientHeightIn,
         patientWeightKg,
         patientGender,
+        visitType,
+        symptomDuration,
         symptoms,
         medicalHistory,
         consentGiven,
@@ -234,7 +248,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       if (
         !draft.paymentQuote ||
         typeof draft.paymentQuote.expiresAtMs !== 'number' ||
-        draft.paymentQuote.expiresAtMs <= Date.now()
+        draft.paymentQuote.expiresAtMs <= Date.now() ||
+        typeof draft.paymentQuote.discountAmount !== 'number'
       ) {
         clearCheckoutDraft();
         return;
@@ -245,8 +260,15 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         restoredSlotRef.current = draft.selectedSlot;
         setSelectedSlot(draft.selectedSlot);
       }
-      if (draft.consultationMode === 'clinic' || draft.consultationMode === 'online') {
+      if (
+        draft.consultationMode === 'clinic' ||
+        draft.consultationMode === 'online' ||
+        draft.consultationMode === 'panchkarma'
+      ) {
         setConsultationMode(draft.consultationMode);
+      }
+      if (draft.onlineCallType === 'video' || draft.onlineCallType === 'phone') {
+        setOnlineCallType(draft.onlineCallType);
       }
       if (typeof draft.selectedClinicIdx === 'number') setSelectedClinicIdx(draft.selectedClinicIdx);
       if (draft.patientName) setPatientName(draft.patientName);
@@ -259,6 +281,10 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       if (draft.patientHeightIn) setPatientHeightIn(draft.patientHeightIn);
       if (draft.patientWeightKg) setPatientWeightKg(draft.patientWeightKg);
       if (draft.patientGender) setPatientGender(draft.patientGender);
+      if (draft.visitType === 'new' || draft.visitType === 'follow_up') {
+        setVisitType(draft.visitType);
+      }
+      if (draft.symptomDuration) setSymptomDuration(draft.symptomDuration);
       if (draft.symptoms) setSymptoms(draft.symptoms);
       if (draft.medicalHistory) setMedicalHistory(draft.medicalHistory);
       if (typeof draft.consentGiven === 'boolean') setConsentGiven(draft.consentGiven);
@@ -302,6 +328,34 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     return () => window.clearInterval(timer);
   }, []);
 
+  const modeClinics = React.useMemo(() => {
+    if (!doctor) return [];
+    const base = [...(doctor.clinics || [])];
+    if (
+      consultationMode === 'panchkarma' &&
+      doctor.runsPanchkarmaClinic &&
+      !doctor.panchkarmaClinicSameAsMain &&
+      doctor.panchkarmaClinic?.name?.trim()
+    ) {
+      const exists = base.some(
+        (c) => c.name.trim().toLowerCase() === doctor.panchkarmaClinic!.name.trim().toLowerCase()
+      );
+      if (!exists) base.unshift(doctor.panchkarmaClinic);
+    }
+    return base;
+  }, [doctor, consultationMode]);
+
+  useEffect(() => {
+    if (!doctor) return;
+    if (consultationMode !== 'clinic' && consultationMode !== 'panchkarma') return;
+    const preferredName = doctor.scheduleByMode?.[consultationMode]?.clinicName?.trim().toLowerCase();
+    if (!preferredName) return;
+    const matchIdx = modeClinics.findIndex((c) => c.name.trim().toLowerCase() === preferredName);
+    if (matchIdx >= 0 && matchIdx !== selectedClinicIdx) {
+      setSelectedClinicIdx(matchIdx);
+    }
+  }, [doctor, consultationMode, modeClinics, selectedClinicIdx]);
+
   useEffect(() => {
     if (!calendarOpen) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -322,10 +376,19 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
 
   // Automatically pick the first upcoming date with a slot at least 6 hours ahead
   useEffect(() => {
-    if (!doctor || initializedDefaultDateRef.current) return;
-    initializedDefaultDateRef.current = true;
+    if (!doctor) return;
+    const schedule = getScheduleForMode(doctor, consultationMode);
     const currentNow = new Date();
     const maxIso = getMaxBookingIso(currentNow);
+    const currentWd = getWeekdayShort(selectedDate);
+    const currentDateOk =
+      initializedDefaultDateRef.current &&
+      !isPastDate(selectedDate, currentNow) &&
+      !isAfterMaxBookingDate(selectedDate, currentNow) &&
+      (!schedule.availableDays.length || schedule.availableDays.includes(currentWd)) &&
+      schedule.timeSlots.some((s) => isSlotBookable(selectedDate, s, currentNow));
+    if (currentDateOk) return;
+    initializedDefaultDateRef.current = true;
     for (let offset = 0; offset < 32; offset++) {
       const candidate = new Date(
         currentNow.getFullYear(),
@@ -335,16 +398,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       const iso = toIsoDate(candidate.getFullYear(), candidate.getMonth(), candidate.getDate());
       if (iso > maxIso) break;
       const wd = getWeekdayShort(iso);
-      const dayOk = !doctor.availableDays.length || doctor.availableDays.includes(wd);
+      const dayOk = !schedule.availableDays.length || schedule.availableDays.includes(wd);
       if (!dayOk) continue;
-      const hasOpenSlot = doctor.timeSlots.some((s) => isSlotBookable(iso, s, currentNow));
+      const hasOpenSlot = schedule.timeSlots.some((s) => isSlotBookable(iso, s, currentNow));
       if (hasOpenSlot) {
         setSelectedDate(iso);
         setCalendarMonth({ year: candidate.getFullYear(), month: candidate.getMonth() });
         break;
       }
     }
-  }, [doctor]);
+  }, [doctor, consultationMode]);
 
   useEffect(() => {
     if (step === 'form' && selectedSlot && !isSlotBookable(selectedDate, selectedSlot, now)) {
@@ -453,10 +516,13 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     }
     const cleanWhatsapp = whatsappNumber.replace(/\D/g, '');
     if (cleanWhatsapp.length !== 10) {
-      return 'Please enter a valid 10-digit WhatsApp number.';
+      return 'Please enter a valid 10-digit WhatsApp number so the doctor can send your consultation updates and revisit reminders.';
     }
     if (symptoms.trim().length < 2) {
-      return 'Please describe your chief complaint and duration.';
+      return 'Please describe your chief complaint / symptoms.';
+    }
+    if (!symptomDuration.trim()) {
+      return 'Please enter the duration of your disease or symptoms (e.g., 2 weeks, 3 months).';
     }
     if (!consentGiven) {
       return 'Please confirm teleconsultation consent before continuing.';
@@ -479,9 +545,19 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     setQuoteLoading(true);
     setError(null);
     try {
+      const videoFee = doctor.videoConsultationFee ?? doctor.consultationFee ?? 0;
+      const phoneFee = doctor.phoneConsultationFee ?? doctor.consultationFee ?? 0;
+      const feeEstimate =
+        consultationMode === 'online'
+          ? onlineCallType === 'phone'
+            ? phoneFee
+            : videoFee
+          : (doctor.consultationFee ?? 0);
       const quote = await requestServerPaymentQuote({
         doctorId: doctor.doctorId,
-        consultationFeeEstimate: doctor.consultationFee ?? 0,
+        consultationFeeEstimate: feeEstimate,
+        consultationMode,
+        onlineCallType: consultationMode === 'online' ? onlineCallType : undefined,
         date: selectedDate,
         slot: selectedSlot,
       });
@@ -503,9 +579,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     setBooking(true);
     setError(null);
     try {
-      const isClinicVisit = consultationMode === 'clinic';
+      const isClinicVisit = consultationMode === 'clinic' || consultationMode === 'panchkarma';
       const clinic = isClinicVisit
-        ? doctor.clinics[selectedClinicIdx] || doctor.clinics[0] || null
+        ? modeClinics[selectedClinicIdx] || modeClinics[0] || null
         : null;
       const effectiveHeightStr = getEffectiveHeightCm();
       const computedBmi = calculateBmi(patientWeightKg, effectiveHeightStr);
@@ -517,6 +593,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         doctor,
         clinic,
         consultationMode,
+        onlineCallType: consultationMode === 'online' ? onlineCallType : undefined,
         patientId: user.uid,
         patientName: patientName.trim(),
         patientEmail: patientEmail.trim().toLowerCase(),
@@ -528,6 +605,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         patientWeightKg: parsedWeight && Number.isFinite(parsedWeight) ? parsedWeight : undefined,
         patientBmi: computedBmi ? computedBmi.value : undefined,
         patientGender,
+        visitType,
+        symptomDuration: symptomDuration.trim(),
         symptoms: symptoms.trim(),
         medicalHistory: medicalHistory.trim(),
         date: selectedDate,
@@ -634,15 +713,17 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-[#4A645B]">Mode</span>
               <span className="font-semibold text-[#1B6650]">
-                {submittedApt.consultationMode === 'clinic' ? 'Clinic Visit' : 'Online Consultation'}
+                {formatConsultationModeLabel(submittedApt.consultationMode)}
               </span>
             </div>
-            {submittedApt.consultationMode === 'clinic' && submittedApt.clinicName && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-[#4A645B]">Clinic</span>
-                <span className="text-right font-medium">{submittedApt.clinicName}</span>
-              </div>
-            )}
+            {(submittedApt.consultationMode === 'clinic' ||
+              submittedApt.consultationMode === 'panchkarma') &&
+              submittedApt.clinicName && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#4A645B]">Clinic</span>
+                  <span className="text-right font-medium">{submittedApt.clinicName}</span>
+                </div>
+              )}
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E4D9BE]">
               <span className="text-xs font-semibold text-[#0D3B2E]">Total Paid</span>
               <span className="font-mono font-bold text-[#0D3B2E] tabular-nums">
@@ -694,12 +775,15 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     calendarCells.push({ iso: toIsoDate(calendarMonth.year, calendarMonth.month, d), day: d });
   }
 
+  const activeSchedule = getScheduleForMode(doctor, consultationMode);
+  const activeAvailableDays = activeSchedule.availableDays;
+  const activeTimeSlots = activeSchedule.timeSlots;
   const weekday = getWeekdayShort(selectedDate);
-  const isDayAvailable = !doctor.availableDays.length || doctor.availableDays.includes(weekday);
+  const isDayAvailable = !activeAvailableDays.length || activeAvailableDays.includes(weekday);
   const noBookableSlotsToday =
     selectedDate === todayIso &&
-    doctor.timeSlots.length > 0 &&
-    doctor.timeSlots.every((slot) => !isSlotBookable(selectedDate, slot, now));
+    activeTimeSlots.length > 0 &&
+    activeTimeSlots.every((slot) => !isSlotBookable(selectedDate, slot, now));
 
   const goPrevMonth = () => {
     if (!canGoPrevMonth) return;
@@ -719,8 +803,15 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     'w-full px-4 py-3 rounded-xl bg-white border border-[#E4D9BE] text-base text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/50 focus:border-[#0D3B2E]';
   const labelCls = 'block text-xs font-semibold uppercase tracking-wider text-[#355248] mb-1.5';
 
+  const videoFeeDisplay = doctor.videoConsultationFee ?? doctor.consultationFee ?? 0;
+  const phoneFeeDisplay = doctor.phoneConsultationFee ?? doctor.consultationFee ?? 0;
+
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+    <div
+      className={`${
+        step === 'payment' ? 'max-w-5xl' : 'max-w-3xl'
+      } mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6 transition-all`}
+    >
       <button
         type="button"
         onClick={() => {
@@ -765,11 +856,6 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           <p className="text-xs text-[#B6CFC5] tabular-nums">
             {doctor.experienceYears} years exp · Reg: {doctor.registrationNumber} ({doctor.stateCouncil})
           </p>
-          {doctor.consultationFee !== undefined && doctor.consultationFee > 0 && (
-            <p className="text-sm font-semibold text-[#D8B45F] tabular-nums pt-1">
-              Consultation fee: ₹{doctor.consultationFee}
-            </p>
-          )}
           {doctor.bio && (
             <p className="text-sm text-[#E9F2EE] pt-2 leading-relaxed">{doctor.bio}</p>
           )}
@@ -794,107 +880,200 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           </button>
         </div>
       ) : step === 'payment' && paymentQuote ? (
-        <div className="max-w-xl mx-auto rounded-2xl overflow-hidden bg-white border border-[#D8CEB3] shadow-lg">
-          {/* Razorpay-style merchant header */}
-          <div className="bg-[#0D3B2E] text-[#FAF6EE] px-5 sm:px-6 py-5">
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-[#134E3C] border border-[#D8B45F]/50 flex items-center justify-center font-display text-xl font-bold text-[#D8B45F] shrink-0">
-                  A
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT: Payment Checkout Section */}
+          <div className="lg:col-span-7 rounded-2xl overflow-hidden bg-white border border-[#D8CEB3] shadow-lg">
+            <div className="bg-[#0D3B2E] text-[#FAF6EE] px-5 sm:px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-xl bg-[#134E3C] border border-[#D8B45F]/50 flex items-center justify-center font-display text-xl font-bold text-[#D8B45F] shrink-0">
+                    A
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#D8B45F]">
+                      {AYURVEEZ_PAY_CONFIG.businessName}
+                    </p>
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold leading-tight truncate">
+                      Payment Checkout
+                    </h2>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#D8B45F]">
-                    {AYURVEEZ_PAY_CONFIG.businessName}
-                  </p>
-                  <h2 className="font-display text-xl sm:text-2xl font-semibold leading-tight truncate">
-                    Order Summary
-                  </h2>
+                <div className="text-right shrink-0">
+                  <div className="text-[10px] uppercase tracking-wider text-[#B6CFC5]">Amount Due</div>
+                  <div className="font-mono text-xl sm:text-2xl font-bold tabular-nums text-[#FAF6EE]">
+                    {formatInr(paymentQuote.totalPayable)}
+                  </div>
                 </div>
               </div>
-              <div className="text-right shrink-0">
-                <div className="text-[10px] uppercase tracking-wider text-[#B6CFC5]">Amount</div>
-                <div className="font-mono text-xl sm:text-2xl font-bold tabular-nums text-[#FAF6EE]">
-                  {formatInr(paymentQuote.totalPayable)}
-                </div>
+
+              <div className="mt-4 pt-3.5 border-t border-[#FAF6EE]/15 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[#B6CFC5]">Order / Booking ID</span>
+                <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#FAF6EE] bg-[#134E3C] px-2.5 py-1 rounded-lg border border-[#FAF6EE]/15">
+                  <span>{paymentQuote.bookingId}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyValue('bookingId', paymentQuote.bookingId)}
+                    aria-label="Copy booking ID"
+                    className="text-[#D8B45F] cursor-pointer"
+                  >
+                    {copiedKey === 'bookingId' ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </span>
               </div>
             </div>
 
-            <div className="mt-4 pt-3.5 border-t border-[#FAF6EE]/15 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-[#B6CFC5]">Order / Booking ID</span>
-              <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-[#FAF6EE] bg-[#134E3C] px-2.5 py-1 rounded-lg border border-[#FAF6EE]/15">
-                <span>{paymentQuote.bookingId}</span>
+            <div className="p-5 sm:p-6 space-y-5 bg-[#FDFBF6]">
+              <div className="rounded-xl bg-white border border-[#E4D9BE] p-4 sm:p-5 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#9E7420]">
+                    Exact Payable Amount
+                  </p>
+                  <p className="text-xs text-[#5A736A] mt-0.5">
+                    Includes a disclosed {formatInr(paymentQuote.discountAmount ?? paymentQuote.matchingAmount)} unique-payment discount for faster verification
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-2xl font-bold text-[#0D3B2E] tabular-nums">
+                    {formatInr(paymentQuote.totalPayable)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyValue('amount', paymentQuote.totalPayable.toFixed(2))}
+                    aria-label="Copy exact amount"
+                    className="p-2 rounded-lg bg-[#F2EBD9] text-[#0D3B2E] hover:bg-[#E4D9BE] cursor-pointer"
+                  >
+                    {copiedKey === 'amount' ? (
+                      <Check className="w-4 h-4 text-[#1B6650]" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/40 flex items-start gap-2.5 text-xs text-[#5E440C]">
+                <ShieldCheck className="w-4 h-4 text-[#9E7420] shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  A unique discount of{' '}
+                  <strong>−{formatInr(paymentQuote.discountAmount ?? paymentQuote.matchingAmount)}</strong>{' '}
+                  has been subtracted so your final payable amount (
+                  <strong>{formatInr(paymentQuote.totalPayable)}</strong>) is unique across all active
+                  orders for instant bank verification. Going back from checkout takes you straight to{' '}
+                  <strong>My Appointments</strong>.
+                </p>
+              </div>
+
+              {error && (
+                <div
+                  ref={paymentErrorRef}
+                  role="alert"
+                  className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="space-y-3 pt-1">
                 <button
                   type="button"
-                  onClick={() => copyValue('bookingId', paymentQuote.bookingId)}
-                  aria-label="Copy booking ID"
-                  className="text-[#D8B45F] cursor-pointer"
+                  disabled={booking || quoteLoading}
+                  onClick={() => void handlePayNow()}
+                  className="w-full py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-base font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors shadow-sm"
                 >
-                  {copiedKey === 'bookingId' ? (
-                    <Check className="w-3.5 h-3.5" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
+                  <Lock className="w-4 h-4 text-[#D8B45F]" />
+                  <span>{booking ? 'Opening checkout...' : 'Pay Now'}</span>
                 </button>
-              </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5A736A]">
+                  <span className="inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#1B6650]" />
+                    256-bit secured checkout
+                  </span>
+                  <span>Redirects back to My Appointments</span>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="p-5 sm:p-6 space-y-5 bg-[#FDFBF6]">
+          {/* RIGHT: Order Summary & Price Breakout */}
+          <aside className="lg:col-span-5 rounded-2xl bg-white border border-[#D8CEB3] shadow-sm p-5 sm:p-6 space-y-5 lg:sticky lg:top-24">
+            <div className="pb-3 border-b border-[#E4D9BE] flex items-center justify-between gap-2">
+              <h3 className="font-display text-2xl font-semibold text-[#0D3B2E]">
+                Order Summary
+              </h3>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7420]">
+                Step 2 of 2
+              </span>
+            </div>
+
             {/* Order Details */}
-            <div className="rounded-xl bg-white border border-[#E4D9BE] p-4 space-y-2.5">
-              <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9E7420]">
-                Order Details
+            <div className="divide-y divide-[#F0E9D8] text-sm">
+              <div className="py-2.5 flex items-start justify-between gap-3">
+                <span className="text-xs text-[#5A736A] shrink-0">Doctor</span>
+                <span className="font-semibold text-[#0D3B2E] text-right">
+                  {doctor.name}
+                  {doctor.degree ? (
+                    <span className="block text-xs font-normal text-[#4A645B]">{doctor.degree}</span>
+                  ) : null}
+                </span>
               </div>
-              <div className="divide-y divide-[#F0E9D8] text-sm">
-                <div className="py-2 flex items-start justify-between gap-3">
-                  <span className="text-xs text-[#5A736A] shrink-0">Doctor</span>
-                  <span className="font-semibold text-[#0D3B2E] text-right">
-                    {doctor.name}
-                    {doctor.degree ? (
-                      <span className="block text-xs font-normal text-[#4A645B]">{doctor.degree}</span>
-                    ) : null}
-                  </span>
-                </div>
-                <div className="py-2 flex items-center justify-between gap-3">
-                  <span className="text-xs text-[#5A736A]">Consultation Type</span>
-                  <span className="font-medium text-[#1B6650] text-right">
-                    {consultationMode === 'clinic' ? 'Clinic Visit' : 'Online Consultation'}
-                  </span>
-                </div>
-                {consultationMode === 'clinic' && doctor.clinics[selectedClinicIdx] && (
-                  <div className="py-2 flex items-start justify-between gap-3">
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <span className="text-xs text-[#5A736A]">Consultation Type</span>
+                <span className="font-medium text-[#1B6650] text-right">
+                  {consultationMode === 'online'
+                    ? `Online · ${onlineCallType === 'phone' ? 'Phone Call' : 'Video Call'}`
+                    : formatConsultationModeLabel(consultationMode)}
+                </span>
+              </div>
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <span className="text-xs text-[#5A736A]">Visit Type</span>
+                <span className="font-medium text-[#0D3B2E] text-right">
+                  {visitType === 'follow_up' ? 'Follow-up' : 'New Registration'}
+                </span>
+              </div>
+              {(consultationMode === 'clinic' || consultationMode === 'panchkarma') &&
+                modeClinics[selectedClinicIdx] && (
+                  <div className="py-2.5 flex items-start justify-between gap-3">
                     <span className="text-xs text-[#5A736A] shrink-0">Clinic</span>
                     <span className="font-medium text-[#0D3B2E] text-right">
-                      {doctor.clinics[selectedClinicIdx].name}
+                      {modeClinics[selectedClinicIdx].name}
                     </span>
                   </div>
                 )}
-                <div className="py-2 flex items-center justify-between gap-3">
-                  <span className="text-xs text-[#5A736A]">Date &amp; Slot</span>
-                  <span className="font-semibold text-[#0D3B2E] tabular-nums text-right">
-                    {formatDisplayDate(selectedDate)} · {selectedSlot}
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <span className="text-xs text-[#5A736A]">Date &amp; Slot</span>
+                <span className="font-semibold text-[#0D3B2E] tabular-nums text-right">
+                  {formatDisplayDate(selectedDate)} · {selectedSlot}
+                </span>
+              </div>
+              <div className="py-2.5 flex items-start justify-between gap-3">
+                <span className="text-xs text-[#5A736A] shrink-0">Patient</span>
+                <span className="font-medium text-[#0D3B2E] text-right">
+                  {patientName.trim()} ({patientAge} yrs · {patientGender})
+                  <span className="block text-xs font-normal text-[#5A736A] break-all">
+                    {patientEmail.trim()} · +91 {whatsappNumber}
                   </span>
-                </div>
-                <div className="py-2 flex items-start justify-between gap-3">
-                  <span className="text-xs text-[#5A736A] shrink-0">Patient</span>
-                  <span className="font-medium text-[#0D3B2E] text-right">
-                    {patientName.trim()} ({patientAge} yrs · {patientGender})
-                    <span className="block text-xs font-normal text-[#5A736A] break-all">
-                      {patientEmail.trim()} · +91 {whatsappNumber}
-                    </span>
-                  </span>
-                </div>
+                </span>
               </div>
             </div>
 
             {/* Price Breakout */}
-            <div className="rounded-xl bg-white border border-[#E4D9BE] p-4 space-y-2.5">
+            <div className="rounded-xl bg-[#FDFBF6] border border-[#E4D9BE] p-4 space-y-2.5">
               <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#9E7420]">
                 Price Breakout
               </div>
               <div className="space-y-2 text-sm text-[#2C4A3F]">
                 <div className="flex items-center justify-between gap-2">
-                  <span>Consultation fee</span>
+                  <span>
+                    Consultation fee
+                    {consultationMode === 'online'
+                      ? ` (${onlineCallType === 'phone' ? 'Phone' : 'Video'})`
+                      : ''}
+                  </span>
                   <span className="font-mono font-medium text-[#0D3B2E] tabular-nums">
                     {formatInr(paymentQuote.consultationFee)}
                   </span>
@@ -905,81 +1084,33 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                     {formatInr(paymentQuote.platformFee)}
                   </span>
                 </div>
-                {paymentQuote.roundUpDiff > 0 && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span>Round-off to next rupee</span>
-                    <span className="font-mono font-medium text-[#0D3B2E] tabular-nums">
-                      +{formatInr(paymentQuote.roundUpDiff)}
+                {(paymentQuote.discountAmount ?? paymentQuote.matchingAmount ?? 0) > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-[#1B6650]">
+                    <span>
+                      Unique payment discount{' '}
+                      <span className="text-[11px] text-[#4A645B]">
+                        (
+                        {paymentQuote.discountPaise ??
+                          Math.round(
+                            (paymentQuote.discountAmount ?? paymentQuote.matchingAmount ?? 0) * 100
+                          )}{' '}
+                        paise off)
+                      </span>
+                    </span>
+                    <span className="font-mono font-semibold text-[#1B6650] tabular-nums">
+                      −{formatInr(paymentQuote.discountAmount ?? paymentQuote.matchingAmount)}
                     </span>
                   </div>
                 )}
-                <div className="flex items-center justify-between gap-2">
-                  <span>
-                    Matching amount <span className="text-[11px] text-[#5A736A]">(unique paise)</span>
-                  </span>
-                  <span className="font-mono font-semibold text-[#9E7420] tabular-nums">
-                    +{formatInr(paymentQuote.matchingAmount)}
-                  </span>
-                </div>
                 <div className="pt-3 mt-1 border-t border-dashed border-[#D8CEB3] flex items-center justify-between gap-2">
                   <span className="text-sm font-bold text-[#0D3B2E]">Total Payable</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xl font-bold text-[#0D3B2E] tabular-nums">
-                      {formatInr(paymentQuote.totalPayable)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => copyValue('amount', paymentQuote.totalPayable.toFixed(2))}
-                      aria-label="Copy exact amount"
-                      className="p-1.5 rounded-lg bg-[#F2EBD9] text-[#0D3B2E] hover:bg-[#E4D9BE] cursor-pointer"
-                    >
-                      {copiedKey === 'amount' ? (
-                        <Check className="w-3.5 h-3.5 text-[#1B6650]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
+                  <span className="font-mono text-xl font-bold text-[#0D3B2E] tabular-nums">
+                    {formatInr(paymentQuote.totalPayable)}
+                  </span>
                 </div>
               </div>
             </div>
-
-            <div className="p-3.5 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/40 flex items-start gap-2.5 text-xs text-[#5E440C]">
-              <ShieldCheck className="w-4 h-4 text-[#9E7420] shrink-0 mt-0.5" />
-              <p className="leading-relaxed">
-                Your slot is reserved with your unique amount (
-                <strong>{formatInr(paymentQuote.matchingAmount)}</strong>) so our team can verify
-                your payment directly from bank records. Going back from checkout takes you straight
-                to <strong>My Appointments</strong>.
-              </p>
-            </div>
-
-            {error && (
-              <div
-                ref={paymentErrorRef}
-                role="alert"
-                className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-start gap-2"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                disabled={booking || quoteLoading}
-                onClick={() => void handlePayNow()}
-                className="w-full py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-base font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors shadow-sm"
-              >
-                <Lock className="w-4 h-4 text-[#D8B45F]" />
-                <span>{booking ? 'Opening checkout...' : 'Pay Now'}</span>
-              </button>
-              <p className="text-[11px] text-center text-[#5A736A]">
-                Secure checkout · Returns to My Appointments for verification status
-              </p>
-            </div>
-          </div>
+          </aside>
         </div>
       ) : (
         <form
@@ -1002,93 +1133,144 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
             </div>
           )}
 
-          {/* Consultation Mode Selector */}
+          {/* Consultation Type Dropdown */}
           <div>
-            <label className={labelCls}>Consultation type</label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setConsultationMode('online')}
-                className={`p-4 rounded-xl border text-left cursor-pointer transition-colors flex items-start gap-3 ${
-                  consultationMode === 'online'
-                    ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
-                    : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:border-[#0D3B2E]'
-                }`}
+            <label htmlFor="consultation-mode-select" className={labelCls}>
+              Consultation type
+            </label>
+            <div className="relative">
+              <select
+                id="consultation-mode-select"
+                value={consultationMode}
+                onChange={(e) => {
+                  const nextMode = e.target.value as ConsultationMode;
+                  setError(null);
+                  setConsultationMode(nextMode);
+                  setSelectedSlot('');
+                }}
+                className={`${inputCls} font-semibold text-[#0D3B2E] appearance-none pr-10 cursor-pointer`}
               >
-                <Video
-                  className={`w-5 h-5 shrink-0 mt-0.5 ${
-                    consultationMode === 'online' ? 'text-[#D8B45F]' : 'text-[#1B6650]'
-                  }`}
-                />
-                <div>
-                  <div className="text-sm font-semibold">Online consultation</div>
-                  <div
-                    className={`text-xs mt-0.5 ${
-                      consultationMode === 'online' ? 'text-[#D6E4DE]' : 'text-[#4A645B]'
-                    }`}
-                  >
-                    Video or phone call from home
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                disabled={!doctor.clinics.length}
-                onClick={() => setConsultationMode('clinic')}
-                className={`p-4 rounded-xl border text-left transition-colors flex items-start gap-3 ${
-                  !doctor.clinics.length
-                    ? 'bg-[#EFEBE0] text-[#9A9385] border-[#DED7C6] opacity-60 cursor-not-allowed'
-                    : consultationMode === 'clinic'
-                      ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] cursor-pointer'
-                      : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:border-[#0D3B2E] cursor-pointer'
-                }`}
-              >
-                <Building2
-                  className={`w-5 h-5 shrink-0 mt-0.5 ${
-                    consultationMode === 'clinic' ? 'text-[#D8B45F]' : 'text-[#1B6650]'
-                  }`}
-                />
-                <div>
-                  <div className="text-sm font-semibold">Clinic visit</div>
-                  <div
-                    className={`text-xs mt-0.5 ${
-                      consultationMode === 'clinic' ? 'text-[#D6E4DE]' : 'text-[#4A645B]'
-                    }`}
-                  >
-                    {doctor.clinics.length ? 'Visit the doctor in person' : 'No clinic listed'}
-                  </div>
-                </div>
-              </button>
+                <option value="online">Online Consultation (Video / Phone call)</option>
+                <option value="clinic" disabled={!doctor.clinics.length && !doctor.scheduleByMode?.clinic?.timeSlots?.length}>
+                  Clinic Visit{!doctor.clinics.length && !doctor.scheduleByMode?.clinic?.timeSlots?.length ? ' (No clinic listed)' : ' (In-person)'}
+                </option>
+                <option value="panchkarma">Panchkarma Slot (Therapy booking)</option>
+              </select>
+              <ChevronRight className="w-4 h-4 text-[#0D3B2E] rotate-90 pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2" />
             </div>
+            <p className="text-xs text-[#4A645B] mt-1.5 inline-flex items-center gap-1.5">
+              {consultationMode === 'online' ? (
+                <>
+                  <Video className="w-3.5 h-3.5 text-[#1B6650]" />
+                  <span>Video or phone call from home · showing online schedule</span>
+                </>
+              ) : consultationMode === 'clinic' ? (
+                <>
+                  <Building2 className="w-3.5 h-3.5 text-[#1B6650]" />
+                  <span>In-person consultation at the doctor&apos;s clinic</span>
+                </>
+              ) : (
+                <>
+                  <CalendarDays className="w-3.5 h-3.5 text-[#9E7420]" />
+                  <span>Dedicated Panchkarma therapy slot · choose your clinic and preferred timing</span>
+                </>
+              )}
+            </p>
           </div>
 
-          {/* Clinic Selection — ONLY for Clinic Visit */}
-          {consultationMode === 'clinic' && doctor.clinics.length > 0 && (
-            <div>
-              <label className={labelCls}>Choose clinic / location</label>
-              <div className="space-y-2">
-                {doctor.clinics.map((c, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setSelectedClinicIdx(idx)}
-                    className={`w-full text-left p-4 rounded-xl border cursor-pointer transition-colors ${
-                      selectedClinicIdx === idx
-                        ? 'bg-[#E3EFEA] border-[#0D3B2E]'
-                        : 'bg-white border-[#E4D9BE]'
-                    }`}
-                  >
-                    <div className="text-sm font-semibold text-[#0D3B2E]">{c.name}</div>
-                    <div className="text-xs text-[#4A645B] inline-flex items-center gap-1 mt-0.5">
-                      <MapPin className="w-3 h-3 shrink-0" />
-                      {c.address} {c.timings ? `· ${c.timings}` : ''}
+          {/* Online Consultation Call Type Choice (Video vs Phone with doctor-set prices) */}
+          {consultationMode === 'online' && (
+            <div className="space-y-2">
+              <label className={labelCls}>Choose online consultation mode</label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setOnlineCallType('video')}
+                  className={`p-4 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-3 ${
+                    onlineCallType === 'video'
+                      ? 'bg-[#E3EFEA] border-[#0D3B2E] ring-1 ring-[#0D3B2E]/20'
+                      : 'bg-white border-[#E4D9BE] hover:border-[#C49A3B]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        onlineCallType === 'video'
+                          ? 'bg-[#0D3B2E] text-[#D8B45F]'
+                          : 'bg-[#FAF6EE] text-[#0D3B2E] border border-[#E4D9BE]'
+                      }`}
+                    >
+                      <Video className="w-4 h-4" />
                     </div>
-                  </button>
-                ))}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#0D3B2E]">Video Call</div>
+                      <div className="text-[11px] text-[#4A645B]">Face-to-face consultation</div>
+                    </div>
+                  </div>
+                  <span className="font-mono text-base font-bold text-[#0D3B2E] tabular-nums shrink-0">
+                    ₹{videoFeeDisplay}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setOnlineCallType('phone')}
+                  className={`p-4 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-3 ${
+                    onlineCallType === 'phone'
+                      ? 'bg-[#E3EFEA] border-[#0D3B2E] ring-1 ring-[#0D3B2E]/20'
+                      : 'bg-white border-[#E4D9BE] hover:border-[#C49A3B]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        onlineCallType === 'phone'
+                          ? 'bg-[#0D3B2E] text-[#D8B45F]'
+                          : 'bg-[#FAF6EE] text-[#0D3B2E] border border-[#E4D9BE]'
+                      }`}
+                    >
+                      <Phone className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#0D3B2E]">Phone Call</div>
+                      <div className="text-[11px] text-[#4A645B]">Audio consultation call</div>
+                    </div>
+                  </div>
+                  <span className="font-mono text-base font-bold text-[#0D3B2E] tabular-nums shrink-0">
+                    ₹{phoneFeeDisplay}
+                  </span>
+                </button>
               </div>
             </div>
           )}
+
+          {/* Clinic Selection — for Clinic Visit or Panchkarma Slot */}
+          {(consultationMode === 'clinic' || consultationMode === 'panchkarma') &&
+            modeClinics.length > 0 && (
+              <div>
+                <label className={labelCls}>Choose clinic / location</label>
+                <div className="space-y-2">
+                  {modeClinics.map((c, idx) => (
+                    <button
+                      key={`${c.name}-${idx}`}
+                      type="button"
+                      onClick={() => setSelectedClinicIdx(idx)}
+                      className={`w-full text-left p-4 rounded-xl border cursor-pointer transition-colors ${
+                        selectedClinicIdx === idx
+                          ? 'bg-[#E3EFEA] border-[#0D3B2E]'
+                          : 'bg-white border-[#E4D9BE]'
+                      }`}
+                    >
+                      <div className="text-sm font-semibold text-[#0D3B2E]">{c.name}</div>
+                      <div className="text-xs text-[#4A645B] inline-flex items-center gap-1 mt-0.5">
+                        <MapPin className="w-3 h-3 shrink-0" />
+                        {c.address} {c.timings ? `· ${c.timings}` : ''}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
           {/* Date Picker */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1170,7 +1352,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                       const beyondMax = isAfterMaxBookingDate(cell.iso, now);
                       const wd = getWeekdayShort(cell.iso);
                       const doctorOff =
-                        doctor.availableDays.length > 0 && !doctor.availableDays.includes(wd);
+                        activeAvailableDays.length > 0 && !activeAvailableDays.includes(wd);
                       const isToday = cell.iso === todayIso;
                       const isSelected = cell.iso === selectedDate;
                       const disabled = past || beyondMax || doctorOff;
@@ -1217,7 +1399,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               )}
 
               <p className="text-xs text-[#4A645B] mt-1">
-                Available days: {doctor.availableDays.join(', ')} · Up to{' '}
+                Available days ({formatConsultationModeLabel(consultationMode)}):{' '}
+                {activeAvailableDays.join(', ') || 'All days'} · Up to{' '}
                 {formatDisplayDate(maxBookingIso)}
               </p>
             </div>
@@ -1248,7 +1431,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                   </div>
                 )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {doctor.timeSlots.map((slot) => {
+                  {activeTimeSlots.map((slot) => {
                     const taken = takenSlots.includes(slot);
                     const past = isSlotInPast(selectedDate, slot, now);
                     const tooSoon = !past && isSlotWithinLeadWindow(selectedDate, slot, now, MIN_BOOKING_LEAD_HOURS);
@@ -1342,6 +1525,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                   required
                 />
               </div>
+              <p className="text-[11px] text-[#5A736A] mt-1">
+                Required &amp; saved to your profile for booking confirmation and follow-up reminders.
+              </p>
             </div>
             <div>
               <label className={labelCls}>Age (years) *</label>
@@ -1482,16 +1668,63 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
             );
           })()}
 
+          {/* Visit Type: New Registration vs Follow-up */}
           <div>
-            <label className={labelCls}>Chief complaint and duration *</label>
-            <textarea
-              rows={3}
-              value={symptoms}
-              onChange={(e) => setSymptoms(e.target.value)}
-              placeholder="Describe your chief complaint and how long you have had it (e.g., knee pain and stiffness for 3 months)..."
-              className={inputCls}
-              required
-            />
+            <label className={labelCls}>Visit type *</label>
+            <div className="grid grid-cols-2 gap-3">
+              {(
+                [
+                  { id: 'new', label: 'New Registration', desc: 'First consultation with this doctor' },
+                  { id: 'follow_up', label: 'Follow-up Visit', desc: 'Re-consultation / review visit' },
+                ] as const
+              ).map((opt) => {
+                const active = visitType === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setVisitType(opt.id)}
+                    className={`p-3.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#E3EFEA] border-[#0D3B2E] ring-1 ring-[#0D3B2E]'
+                        : 'bg-white border-[#E4D9BE] hover:border-[#0D3B2E]/60'
+                    }`}
+                  >
+                    <div className="text-sm font-semibold text-[#0D3B2E]">{opt.label}</div>
+                    <div className="text-[11px] text-[#5A736A] mt-0.5">{opt.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <label className={labelCls}>Chief complaint / symptoms *</label>
+              <textarea
+                rows={3}
+                value={symptoms}
+                onChange={(e) => setSymptoms(e.target.value)}
+                placeholder="Describe your main complaints (e.g., knee pain and stiffness, acidity, hair fall)..."
+                className={inputCls}
+                required
+              />
+            </div>
+            <div>
+              <label className={labelCls}>Duration of disease / symptoms *</label>
+              <input
+                type="text"
+                maxLength={120}
+                value={symptomDuration}
+                onChange={(e) => setSymptomDuration(e.target.value)}
+                placeholder="e.g., 2 weeks, 3 months, 1 year"
+                className={inputCls}
+                required
+              />
+              <p className="text-[11px] text-[#5A736A] mt-1">
+                How long have you had these symptoms?
+              </p>
+            </div>
           </div>
 
           <div>

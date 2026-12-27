@@ -56,6 +56,7 @@ import {
   AYURVEEZ_PAYMENT_DETAILS,
   buildAyurveezPayCheckoutUrl,
   buildWhatsAppVerifyUrl,
+  formatConsultationModeLabel,
   formatDisplayDate,
   formatInr,
   formatTimestampDisplay,
@@ -80,6 +81,7 @@ interface AdminGatewayConsoleProps {
   onOpenDoctors?: () => void;
   onOpenPendingDoctors?: () => void;
   onOpenPatients?: () => void;
+  onOpenGoogleUsers?: () => void;
 }
 
 const EMPTY_PRODUCT_FORM = {
@@ -226,6 +228,7 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
   onOpenDoctors,
   onOpenPendingDoctors,
   onOpenPatients,
+  onOpenGoogleUsers,
 }) => {
   const { user, profile, authReady } = useAuth();
   const isAuthorizedAdmin = Boolean(
@@ -253,6 +256,9 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [syncBusy, setSyncBusy] = useState<'ping' | 'snapshot' | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [showSyncGuide, setShowSyncGuide] = useState(false);
 
   // Dashboard state
   const [openSections, setOpenSections] = useState<Record<MetricSectionId, boolean>>({
@@ -309,6 +315,66 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
 
   const toggleSection = (id: MetricSectionId) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleTestTwoWaySync = async () => {
+    setSyncBusy('ping');
+    setSyncFeedback(null);
+    const result = await pushGatewaySyncEvent('sync.ping', {
+      businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
+      source: 'ayurveez-connect',
+      sentAt: new Date().toISOString(),
+    });
+    setSyncFeedback({
+      ok: result.synced,
+      message: result.synced
+        ? `Connected! Gateway acknowledged ping (Delivery ID: ${result.deliveryId || 'ok'}).`
+        : result.message,
+    });
+    setSyncBusy(null);
+  };
+
+  const handlePushFullSnapshot = async () => {
+    setSyncBusy('snapshot');
+    setSyncFeedback(null);
+    const result = await pushGatewaySyncEvent('sync.snapshot', {
+      businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
+      sentAt: new Date().toISOString(),
+      settings: {
+        businessName: settingsForm.businessName.trim(),
+        websiteUrl: settingsForm.websiteUrl.trim(),
+        supportEmail: settingsForm.supportEmail.trim(),
+        platformFeePct: Number(settingsForm.platformFeePct) || 0,
+        upiId: settingsForm.upiId.trim(),
+        accountName: settingsForm.accountName.trim(),
+        bankName: settingsForm.bankName.trim(),
+        accountNumber: settingsForm.accountNumber.trim(),
+        ifscCode: settingsForm.ifscCode.trim(),
+      },
+      catalog: catalog.map((item) => ({
+        productId: item.productId,
+        title: item.title,
+        description: item.description || '',
+        category: item.category,
+        priceInr: item.priceInr,
+        active: item.active,
+      })),
+      payments: appointments.slice(0, 100).map((apt) => ({
+        bookingId: apt.bookingId || apt.appointmentId,
+        paymentStatus: apt.paymentStatus || 'pending',
+        totalPayable: apt.totalPayable ?? apt.consultationFee ?? 0,
+        date: apt.date,
+        slot: apt.slot,
+        doctorName: apt.doctorName,
+      })),
+    });
+    setSyncFeedback({
+      ok: result.synced,
+      message: result.synced
+        ? `Full snapshot synced (${catalog.length} catalog items, ${Math.min(appointments.length, 100)} payment statuses).`
+        : result.message,
+    });
+    setSyncBusy(null);
   };
 
   const loadData = async (isActive?: () => boolean) => {
@@ -757,6 +823,10 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
   const rejectedDoctors = allDoctors.filter((d) => d.approvalStatus === 'rejected');
   const lockedDoctors = allDoctors.filter((d) => d.blocked || d.approvalStatus === 'locked');
 
+  const doctorIds = new Set(allDoctors.map((d) => d.doctorId));
+  const googleUsers = users.filter((u) => u.role !== 'admin');
+  const googleOnlyDoctors = googleUsers.filter((u) => u.role === 'doctor' && !doctorIds.has(u.uid));
+
   const patients = users.filter((u) => u.role === 'patient');
   const activePatients = patients.filter((p) => !p.blocked);
   const lockedPatients = patients.filter((p) => p.blocked);
@@ -810,6 +880,16 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
           p.displayName.toLowerCase().includes(q) ||
           p.email.toLowerCase().includes(q) ||
           (p.mobile || '').toLowerCase().includes(q)
+      )
+    : [];
+
+  const searchGoogleOnlyDoctors = q
+    ? googleOnlyDoctors.filter(
+        (u) =>
+          u.uid.toLowerCase().includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          (u.mobile || '').toLowerCase().includes(q)
       )
     : [];
 
@@ -1046,9 +1126,9 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
               {/* Doctors */}
               <div className="rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] overflow-hidden">
                 <div className="px-4 py-2.5 bg-[#F2EBD9]/70 text-[11px] font-bold uppercase tracking-wider text-[#0D3B2E]">
-                  Doctors ({searchDoctors.length})
+                  Doctors ({searchDoctors.length + searchGoogleOnlyDoctors.length})
                 </div>
-                {searchDoctors.length === 0 ? (
+                {searchDoctors.length === 0 && searchGoogleOnlyDoctors.length === 0 ? (
                   <p className="px-4 py-3 text-xs text-[#5A736A]">No matching doctors.</p>
                 ) : (
                   <div className="divide-y divide-[#ECE6D8]">
@@ -1063,6 +1143,22 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                           <div className="text-sm font-semibold text-[#0D3B2E] truncate">{doc.name}</div>
                           <div className="text-[11px] text-[#5A736A] truncate">
                             {doc.degree} · Reg: {doc.registrationNumber} · {doc.approvalStatus}
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#9E7420] shrink-0" />
+                      </button>
+                    ))}
+                    {searchGoogleOnlyDoctors.slice(0, 15).map((u) => (
+                      <button
+                        key={u.uid}
+                        type="button"
+                        onClick={() => (onOpenGoogleUsers ? onOpenGoogleUsers() : onOpenDoctors?.())}
+                        className="w-full px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-[#FAF6EE] cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[#0D3B2E] truncate">{u.displayName}</div>
+                          <div className="text-[11px] text-[#5A736A] truncate">
+                            {u.email} · Google sign-in only (registration incomplete)
                           </div>
                         </div>
                         <ChevronRight className="w-4 h-4 text-[#9E7420] shrink-0" />
@@ -1284,16 +1380,22 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                     tone="danger"
                     onClick={() => onOpenDoctors?.()}
                   />
+                  <SmallMetricBox
+                    label="Google Only"
+                    value={googleOnlyDoctors.length}
+                    tone="warn"
+                    onClick={() => (onOpenGoogleUsers ? onOpenGoogleUsers() : onOpenDoctors?.())}
+                  />
                 </CollapsibleMetricSection>
 
                 <CollapsibleMetricSection
                   title="Patient Metrics"
-                  subtitle={`${patients.length} total · ${activePatients.length} active · ${lockedPatients.length} locked`}
+                  subtitle={`${patients.length} patients · ${googleUsers.length} total Google sign-ins`}
                   icon={<Users className="w-4 h-4" />}
                   open={openSections.patients}
                   onToggle={() => toggleSection('patients')}
-                  actionLabel="Open patient database"
-                  onAction={() => onOpenPatients?.()}
+                  actionLabel="View Google sign-ins"
+                  onAction={() => (onOpenGoogleUsers ? onOpenGoogleUsers() : onOpenPatients?.())}
                 >
                   <SmallMetricBox
                     label="Total Patients"
@@ -1312,6 +1414,12 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                     value={lockedPatients.length}
                     tone="danger"
                     onClick={() => onOpenPatients?.()}
+                  />
+                  <SmallMetricBox
+                    label="Google Sign-Ins"
+                    value={googleUsers.length}
+                    tone="accent"
+                    onClick={() => (onOpenGoogleUsers ? onOpenGoogleUsers() : onOpenPatients?.())}
                   />
                 </CollapsibleMetricSection>
 
@@ -1507,7 +1615,7 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                                   {paymentTab}
                                 </span>
                                 <span className="text-[11px] font-medium text-[#1B6650]">
-                                  {apt.consultationMode === 'clinic' ? 'Clinic' : 'Online'}
+                                  {formatConsultationModeLabel(apt.consultationMode)}
                                 </span>
                               </div>
                               <div className="text-sm text-[#102A22]">
@@ -1536,14 +1644,21 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                                   {formatInr(consultationFee + platformFee)}
                                 </span>
                               </div>
-                              {Number(apt.matchingAmount ?? 0) > 0 && (
+                              {Number(apt.discountAmount ?? 0) > 0 ? (
+                                <div className="flex justify-between gap-4">
+                                  <span className="text-[#5A736A]">Discount</span>
+                                  <span className="font-mono font-semibold tabular-nums text-[#1B6650]">
+                                    −{formatInr(apt.discountAmount)}
+                                  </span>
+                                </div>
+                              ) : Number(apt.matchingAmount ?? 0) > 0 ? (
                                 <div className="flex justify-between gap-4">
                                   <span className="text-[#5A736A]">Matching</span>
                                   <span className="font-mono font-semibold tabular-nums text-[#9E7420]">
                                     +{formatInr(apt.matchingAmount)}
                                   </span>
                                 </div>
-                              )}
+                              ) : null}
                               <div className="pt-1 border-t border-[#ECE6D8] flex justify-between items-baseline gap-4">
                                 <span className="font-bold text-[#0D3B2E] uppercase tracking-wider text-[10px]">
                                   Exact Amount
@@ -1757,37 +1872,147 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
       {activeTab === 'payments' && (
         <div className="space-y-5">
           {/* Gateway Link & Two-Way Sync Status */}
-          <section className="p-4 sm:p-5 rounded-2xl bg-[#0D3B2E] text-[#FAF6EE] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#D8B45F]">
-                <Link2 className="w-4 h-4 shrink-0" />
-                <span>AYURVEEZ PAY · {AYURVEEZ_PAY_CONFIG.businessSlug}</span>
+          <section className="rounded-2xl bg-[#0D3B2E] text-[#FAF6EE] overflow-hidden">
+            <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1.5 min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#D8B45F]">
+                  <Link2 className="w-4 h-4 shrink-0" />
+                  <span>AYURVEEZ PAY · {AYURVEEZ_PAY_CONFIG.businessSlug}</span>
+                </div>
+                <p className="text-xs text-[#D6E4DE] leading-relaxed">
+                  Inbound webhook:{' '}
+                  <strong className={gatewayFeed.webhookConfigured ? 'text-[#8FE3B8]' : 'text-[#F5C56B]'}>
+                    {gatewayFeed.webhookConfigured ? 'Configured' : 'Needs YOUPI_WEBHOOK_SECRET'}
+                  </strong>{' '}
+                  · Outbound sync:{' '}
+                  <strong className={gatewayFeed.syncConfigured ? 'text-[#8FE3B8]' : 'text-[#F5C56B]'}>
+                    {gatewayFeed.syncConfigured
+                      ? `Linked (${gatewayFeed.syncHost})`
+                      : 'Needs sync env vars'}
+                  </strong>
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#B6CFC5]">
+                  <span>Inbound URL:</span>
+                  <span className="font-mono text-[#FAF6EE] break-all">
+                    {gatewayFeed.publicWebhookUrl || 'https://ayurveez-connect.vercel.app/api/youpi/webhook'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyValue(
+                        'webhookUrl',
+                        gatewayFeed.publicWebhookUrl || 'https://ayurveez-connect.vercel.app/api/youpi/webhook'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#134E3C] text-[#D8B45F] hover:bg-[#1B6650] cursor-pointer"
+                  >
+                    {copiedKey === 'webhookUrl' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'webhookUrl' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
               </div>
-              <p className="text-xs text-[#D6E4DE] leading-relaxed">
-                Inbound webhook:{' '}
-                <strong className={gatewayFeed.webhookConfigured ? 'text-[#8FE3B8]' : 'text-[#F5C56B]'}>
-                  {gatewayFeed.webhookConfigured ? 'Configured' : 'Not configured'}
-                </strong>{' '}
-                · Two-way outbound sync:{' '}
-                <strong className={gatewayFeed.syncConfigured ? 'text-[#8FE3B8]' : 'text-[#F5C56B]'}>
-                  {gatewayFeed.syncConfigured
-                    ? `Linked (${gatewayFeed.syncHost})`
-                    : 'Env vars needed'}
-                </strong>
-              </p>
-              <p className="text-[11px] text-[#B6CFC5]">
-                Webhook endpoint: <span className="font-mono">/api/youpi/webhook</span>
-              </p>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={syncBusy !== null}
+                  onClick={() => void handleTestTwoWaySync()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#134E3C] hover:bg-[#1B6650] text-[#FAF6EE] border border-[#D8B45F]/40 text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#D8B45F] ${syncBusy === 'ping' ? 'animate-spin' : ''}`} />
+                  <span>{syncBusy === 'ping' ? 'Testing...' : 'Test Link'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={syncBusy !== null}
+                  onClick={() => void handlePushFullSnapshot()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#134E3C] hover:bg-[#1B6650] text-[#FAF6EE] border border-[#FAF6EE]/20 text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5 text-[#8FE3B8]" />
+                  <span>{syncBusy === 'snapshot' ? 'Syncing...' : 'Sync All Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSyncGuide((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[#FAF6EE] text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  <span>Setup Guide</span>
+                  {showSyncGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+                <a
+                  href={`${(settingsForm.gatewayBaseUrl || AYURVEEZ_PAY_CONFIG.baseUrl).replace(/\/+$/, '')}/?business=${AYURVEEZ_PAY_CONFIG.businessSlug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-xs font-bold transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Gateway</span>
+                </a>
+              </div>
             </div>
-            <a
-              href={`${(settingsForm.gatewayBaseUrl || AYURVEEZ_PAY_CONFIG.baseUrl).replace(/\/+$/, '')}/?business=${AYURVEEZ_PAY_CONFIG.businessSlug}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="self-start sm:self-center inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-xs font-bold shrink-0 transition-colors"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span>Open Gateway Console</span>
-            </a>
+
+            {syncFeedback && (
+              <div
+                className={`px-4 sm:px-5 py-2.5 text-xs font-medium border-t ${
+                  syncFeedback.ok
+                    ? 'bg-[#134E3C] border-[#8FE3B8]/30 text-[#C6F6D5]'
+                    : 'bg-[#3B2A0C] border-[#F5C56B]/30 text-[#FCE5A2]'
+                }`}
+              >
+                {syncFeedback.message}
+              </div>
+            )}
+
+            {showSyncGuide && (
+              <div className="px-4 sm:px-5 py-4 bg-[#092B21] border-t border-[#FAF6EE]/10 space-y-3 text-xs text-[#D6E4DE]">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
+                    <p className="font-bold text-[#D8B45F] uppercase tracking-wider text-[10px]">
+                      1. On Ayurveez Connect (this Vercel project)
+                    </p>
+                    <p className="font-mono text-[11px] text-[#FAF6EE] leading-relaxed">
+                      YOUPI_WEBHOOK_SECRET=&lt;shared-secret-A&gt;
+                      <br />
+                      AYURVEEZ_PG_SYNC_WEBHOOK_URL=https://ayurveez-pg.vercel.app/api/sync
+                      <br />
+                      AYURVEEZ_PG_SYNC_SECRET=&lt;shared-secret-B&gt;
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1.5">
+                    <p className="font-bold text-[#D8B45F] uppercase tracking-wider text-[10px]">
+                      2. On AYURVEEZ PAY (ayurveez-pg.vercel.app)
+                    </p>
+                    <p className="leading-relaxed">
+                      Set its outbound webhook URL to{' '}
+                      <span className="font-mono text-[#FAF6EE] break-all">
+                        {gatewayFeed.publicWebhookUrl || 'https://ayurveez-connect.vercel.app/api/youpi/webhook'}
+                      </span>{' '}
+                      signed with <span className="font-mono text-[#FAF6EE]">X-Gateway-Signature-V2</span>{' '}
+                      using <span className="font-mono text-[#FAF6EE]">shared-secret-A</span>, and verify
+                      incoming sync calls on its sync endpoint using{' '}
+                      <span className="font-mono text-[#FAF6EE]">shared-secret-B</span>.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyValue(
+                      'envTemplate',
+                      [
+                        'YOUPI_WEBHOOK_SECRET=',
+                        'AYURVEEZ_PG_SYNC_WEBHOOK_URL=https://ayurveez-pg.vercel.app/api/sync',
+                        'AYURVEEZ_PG_SYNC_SECRET=',
+                      ].join('\n')
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#134E3C] hover:bg-[#1B6650] text-[#D8B45F] text-[11px] font-semibold cursor-pointer"
+                >
+                  {copiedKey === 'envTemplate' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedKey === 'envTemplate' ? 'Env template copied' : 'Copy Env Var Template'}</span>
+                </button>
+              </div>
+            )}
           </section>
 
           {/* Compact Transaction Summary */}

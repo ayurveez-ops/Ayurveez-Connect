@@ -14,6 +14,9 @@ import {
   AlertTriangle,
   CalendarDays,
   IndianRupee,
+  Edit3,
+  Save,
+  Plus,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { auth } from '../lib/firebase';
@@ -23,6 +26,7 @@ import {
   adminSetDoctorApproval,
   adminSetDoctorBlocked,
   adminSetUserBlocked,
+  adminUpdateDoctorRecords,
   getDoctorPrivate,
   getPrescriptionByIdForAdmin,
   listAllAppointmentsForAdmin,
@@ -36,15 +40,18 @@ import {
 } from '../lib/firestoreService';
 import {
   formatInr,
+  formatTimestampDisplay,
   type Appointment,
+  type ClinicInfo,
   type DoctorPrivate,
   type DoctorPublic,
+  type PayoutMethod,
   type Prescription,
   type UserProfile,
 } from '../lib/types';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal';
 
-export type AdminMode = 'pending' | 'all' | 'patients';
+export type AdminMode = 'pending' | 'all' | 'patients' | 'google_users';
 
 interface AdminDashboardViewProps {
   mode: AdminMode;
@@ -81,6 +88,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [queryText, setQueryText] = useState('');
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [googleFilter, setGoogleFilter] = useState<'all' | 'patient' | 'doctor'>('all');
 
   // Modals
   const [certPreview, setCertPreview] = useState<{ name: string; url: string } | null>(null);
@@ -99,6 +107,27 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [printRx, setPrintRx] = useState<Prescription | null>(null);
+  const [editingDoctor, setEditingDoctor] = useState(false);
+  const [savingDoctorEdit, setSavingDoctorEdit] = useState(false);
+  const [docEditDraft, setDocEditDraft] = useState<{
+    name: string;
+    registrationNumber: string;
+    stateCouncil: string;
+    degree: string;
+    experienceYears: string;
+    consultationFee: string;
+    preferredLanguage: string;
+    mobile: string;
+    whatsappNumber: string;
+    homeAddress: string;
+    payoutMethod: PayoutMethod;
+    bankAccountName: string;
+    bankName: string;
+    bankAccountNumber: string;
+    bankIfscCode: string;
+    upiId: string;
+    clinics: ClinicInfo[];
+  } | null>(null);
 
   const loadAll = async (isActive?: () => boolean) => {
     if (!auth.currentUser || !isAuthorizedAdmin) {
@@ -169,7 +198,29 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setTimeout(() => setNotice(null), 3200);
   };
 
-  const patients = users.filter((u) => u.role === 'patient');
+  const toEpochMs = (ts: unknown): number => {
+    if (!ts) return 0;
+    if (typeof ts === 'number') return ts;
+    if (typeof ts === 'string') {
+      const parsed = new Date(ts).getTime();
+      return Number.isNaN(parsed) ? 0 : parsed;
+    }
+    const maybeTs = ts as { toDate?: () => Date; seconds?: number };
+    if (typeof maybeTs.toDate === 'function') return maybeTs.toDate().getTime();
+    if (typeof maybeTs.seconds === 'number') return maybeTs.seconds * 1000;
+    return 0;
+  };
+
+  const doctorById = new Map(doctors.map((d) => [d.doctorId, d]));
+  const patients = users
+    .filter((u) => u.role === 'patient')
+    .sort((a, b) => toEpochMs(b.createdAt || b.updatedAt) - toEpochMs(a.createdAt || a.updatedAt));
+  const googleUsers = users
+    .filter((u) => u.role !== 'admin')
+    .sort((a, b) => toEpochMs(b.createdAt || b.updatedAt) - toEpochMs(a.createdAt || a.updatedAt));
+  const googleOnlyDoctors = googleUsers.filter(
+    (u) => u.role === 'doctor' && !doctorById.has(u.uid)
+  );
   const rawQuery = queryText.trim();
   const q = rawQuery.toLowerCase();
 
@@ -180,7 +231,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     d.stateCouncil.toLowerCase().includes(q) ||
     d.slug.toLowerCase().includes(q) ||
     d.doctorId.toLowerCase().includes(q) ||
-    (d.specialization || '').toLowerCase().includes(q);
+    (d.specialization || '').toLowerCase().includes(q) ||
+    (d.preferredLanguage || '').toLowerCase().includes(q);
 
   const matchesPatient = (p: UserProfile) =>
     !q ||
@@ -226,7 +278,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   ).filter(matchesDoctor);
 
   const visiblePatients = patients.filter(matchesPatient);
+  const visibleGoogleOnlyDoctors = googleOnlyDoctors.filter(matchesPatient);
+  const visibleGoogleUsers = googleUsers
+    .filter((u) => (googleFilter === 'all' ? true : u.role === googleFilter))
+    .filter(matchesPatient);
   const matchingAllDoctors = q ? doctors.filter(matchesDoctor) : [];
+  const matchingGoogleOnlyDoctors = q ? googleOnlyDoctors.filter(matchesPatient) : [];
   const matchingAllPatients = q ? patients.filter(matchesPatient) : [];
   const matchingPrescriptions = q ? prescriptions.filter(matchesPrescription) : [];
   const matchingPayments = q ? appointments.filter(matchesPayment) : [];
@@ -255,9 +312,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const pendingCount = doctors.filter((d) => d.approvalStatus === 'pending').length;
   const lockedCount =
     doctors.filter((d) => d.blocked || d.approvalStatus === 'locked').length +
+    googleOnlyDoctors.filter((u) => u.blocked).length +
     patients.filter((p) => p.blocked).length;
 
   const openDoctorDetail = async (doc: DoctorPublic) => {
+    setEditingDoctor(false);
+    setDocEditDraft(null);
     setDoctorDetail({ doctor: doc, priv: null, appointments: [], prescriptions: [], loading: true });
     try {
       const [priv, apts, rxs] = await Promise.all([
@@ -268,6 +328,106 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       setDoctorDetail({ doctor: doc, priv, appointments: apts, prescriptions: rxs, loading: false });
     } catch {
       setDoctorDetail((prev) => (prev ? { ...prev, loading: false } : null));
+    }
+  };
+
+  const startAdminDoctorEdit = () => {
+    if (!doctorDetail) return;
+    const d = doctorDetail.doctor;
+    const p = doctorDetail.priv;
+    setDocEditDraft({
+      name: d.name || '',
+      registrationNumber: d.registrationNumber || '',
+      stateCouncil: d.stateCouncil || '',
+      degree: d.degree || '',
+      experienceYears: String(d.experienceYears ?? 0),
+      consultationFee: String(d.consultationFee ?? 0),
+      preferredLanguage: d.preferredLanguage || (d.languages && d.languages[0]) || 'English',
+      mobile: p?.mobile || '',
+      whatsappNumber: p?.whatsappNumber || p?.mobile || '',
+      homeAddress: p?.homeAddress || '',
+      payoutMethod: p?.payoutMethod === 'upi' ? 'upi' : 'bank',
+      bankAccountName: p?.bankAccountName || '',
+      bankName: p?.bankName || '',
+      bankAccountNumber: p?.bankAccountNumber || '',
+      bankIfscCode: p?.bankIfscCode || '',
+      upiId: p?.upiId || '',
+      clinics: (d.clinics || []).map((c) => ({ ...c })),
+    });
+    setEditingDoctor(true);
+  };
+
+  const handleSaveAdminDoctorEdit = async () => {
+    if (!doctorDetail || !docEditDraft) return;
+    setSavingDoctorEdit(true);
+    setError(null);
+    try {
+      const cleanClinics = docEditDraft.clinics.filter((c) => c.name.trim());
+      await adminUpdateDoctorRecords(
+        doctorDetail.doctor.doctorId,
+        {
+          name: docEditDraft.name,
+          registrationNumber: docEditDraft.registrationNumber,
+          stateCouncil: docEditDraft.stateCouncil,
+          degree: docEditDraft.degree,
+          experienceYears: Number(docEditDraft.experienceYears) || 0,
+          consultationFee: Number(docEditDraft.consultationFee) || 0,
+          preferredLanguage: docEditDraft.preferredLanguage,
+          clinics: cleanClinics,
+        },
+        {
+          mobile: docEditDraft.mobile,
+          whatsappNumber: docEditDraft.whatsappNumber,
+          homeAddress: docEditDraft.homeAddress,
+          payoutMethod: docEditDraft.payoutMethod,
+          bankAccountName: docEditDraft.bankAccountName,
+          bankName: docEditDraft.bankName,
+          bankAccountNumber: docEditDraft.bankAccountNumber,
+          bankIfscCode: docEditDraft.bankIfscCode,
+          upiId: docEditDraft.upiId,
+        }
+      );
+
+      setDoctorDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              doctor: {
+                ...prev.doctor,
+                name: docEditDraft.name.trim(),
+                registrationNumber: docEditDraft.registrationNumber.trim(),
+                stateCouncil: docEditDraft.stateCouncil.trim(),
+                degree: docEditDraft.degree.trim(),
+                experienceYears: Number(docEditDraft.experienceYears) || 0,
+                consultationFee: Number(docEditDraft.consultationFee) || 0,
+                preferredLanguage: docEditDraft.preferredLanguage.trim(),
+                clinics: cleanClinics,
+              },
+              priv: prev.priv
+                ? {
+                    ...prev.priv,
+                    mobile: docEditDraft.mobile.trim(),
+                    whatsappNumber: docEditDraft.whatsappNumber.trim(),
+                    homeAddress: docEditDraft.homeAddress.trim(),
+                    payoutMethod: docEditDraft.payoutMethod,
+                    bankAccountName: docEditDraft.bankAccountName.trim(),
+                    bankName: docEditDraft.bankName.trim(),
+                    bankAccountNumber: docEditDraft.bankAccountNumber.trim(),
+                    bankIfscCode: docEditDraft.bankIfscCode.trim().toUpperCase(),
+                    upiId: docEditDraft.upiId.trim(),
+                  }
+                : null,
+            }
+          : null
+      );
+      setEditingDoctor(false);
+      setDocEditDraft(null);
+      await loadAll();
+      flashNotice(`Updated profile, payout & clinics for ${docEditDraft.name.trim()}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update doctor details.');
+    } finally {
+      setSavingDoctorEdit(false);
     }
   };
 
@@ -400,7 +560,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               ? 'Pending doctors'
               : mode === 'patients'
                 ? 'Patient database'
-                : 'Doctor database'}
+                : mode === 'google_users'
+                  ? 'Google Sign-Ins'
+                  : 'Doctor database'}
           </h1>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -437,6 +599,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           >
             Patients ({patients.length})
           </button>
+          <button
+            type="button"
+            onClick={() => onSwitchMode('google_users')}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer transition-colors ${
+              mode === 'google_users'
+                ? 'bg-[#0D3B2E] text-[#FAF6EE]'
+                : 'bg-[#FDFBF6] border border-[#E4D9BE] text-[#0D3B2E] hover:bg-[#F2EBD9]'
+            }`}
+          >
+            Google Sign-Ins ({googleUsers.length})
+          </button>
         </div>
       </div>
 
@@ -449,6 +622,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="font-display text-3xl sm:text-4xl font-semibold tabular-nums mt-1">
             {doctors.length}
           </div>
+          {googleOnlyDoctors.length > 0 && (
+            <div className="text-[11px] text-[#D6E4DE] mt-1">
+              +{googleOnlyDoctors.length} Google sign-in only
+            </div>
+          )}
         </div>
         <div className="p-4 sm:p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE]">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9E7420]">
@@ -460,10 +638,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
         <div className="p-4 sm:p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE]">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1B6650]">
-            Registered Patients
+            Google Sign-Ins
           </div>
           <div className="font-display text-3xl sm:text-4xl font-semibold text-[#0D3B2E] tabular-nums mt-1">
-            {patients.length}
+            {googleUsers.length}
+          </div>
+          <div className="text-[11px] text-[#4A645B] mt-1">
+            {patients.length} patients · {googleUsers.length - patients.length} doctors
           </div>
         </div>
         <div className="p-4 sm:p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE]">
@@ -766,9 +947,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           {/* Doctors Results */}
           <section className="space-y-3">
             <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-[#9E7420]">
-              Doctors ({matchingAllDoctors.length})
+              Doctors ({matchingAllDoctors.length + matchingGoogleOnlyDoctors.length})
             </h2>
-            {matchingAllDoctors.length === 0 ? (
+            {matchingAllDoctors.length === 0 && matchingGoogleOnlyDoctors.length === 0 ? (
               <p className="text-xs text-[#4A645B] p-4 rounded-xl bg-[#FDFBF6] border border-[#E4D9BE]">
                 No doctors match &ldquo;{rawQuery}&rdquo;.
               </p>
@@ -798,7 +979,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <p className="text-xs text-[#1B6650] font-medium">
                           {doc.degree} · Reg: {doc.registrationNumber} · {doc.stateCouncil}
                         </p>
-                        <p className="text-xs text-[#4A645B]">/dr/{doc.slug}</p>
+                        <p className="text-xs text-[#4A645B]">
+                          /dr/{doc.slug} · Preferred Language:{' '}
+                          <strong className="text-[#0D3B2E]">
+                            {doc.preferredLanguage || (doc.languages && doc.languages[0]) || 'English'}
+                          </strong>
+                        </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
@@ -842,9 +1028,236 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     </article>
                   );
                 })}
+                {matchingGoogleOnlyDoctors.map((acct) => {
+                  const isLocked = Boolean(acct.blocked);
+                  return (
+                    <article
+                      key={acct.uid}
+                      className="p-4 sm:p-5 rounded-2xl bg-[#FDFBF6] border border-dashed border-[#C49A3B]/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-display text-2xl font-semibold text-[#0D3B2E]">
+                            {acct.displayName}
+                          </h3>
+                          <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-[#9E7420] bg-[#FDF4DF] border-[#C49A3B]/40">
+                            Google Sign-In Only
+                          </span>
+                          {isLocked && (
+                            <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-rose-800 bg-rose-50 border-rose-200">
+                              Locked
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#355248] truncate">{acct.email}</p>
+                        <p className="text-[11px] text-[#5A736A]">
+                          Signed in: {formatTimestampDisplay(acct.createdAt)} · Registration form not submitted yet
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyId === acct.uid}
+                          onClick={() => void handleTogglePatientLock(acct)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                            isLocked
+                              ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
+                              : 'border-[#C49A3B] text-[#7A570F] hover:bg-[#FDF4DF]'
+                          }`}
+                        >
+                          {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          <span>{isLocked ? 'Unlock' : 'Block / Lock'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === acct.uid}
+                          onClick={() =>
+                            setDeleteTarget({
+                              type: 'patient',
+                              id: acct.uid,
+                              name: acct.displayName,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
+        </div>
+      ) : mode === 'google_users' ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: `All (${googleUsers.length})` },
+                { id: 'patient', label: `Patients (${patients.length})` },
+                { id: 'doctor', label: `Doctors (${googleUsers.length - patients.length})` },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setGoogleFilter(f.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                  googleFilter === f.id
+                    ? 'bg-[#0D3B2E] text-[#FAF6EE]'
+                    : 'bg-[#FDFBF6] border border-[#E4D9BE] text-[#0D3B2E] hover:bg-[#F2EBD9]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          {visibleGoogleUsers.length === 0 ? (
+            <div className="p-12 rounded-2xl bg-[#FDFBF6] border border-dashed border-[#C49A3B]/60 text-center space-y-2">
+              <Users className="w-8 h-8 text-[#1B6650] mx-auto" />
+              <p className="font-display text-2xl font-semibold text-[#0D3B2E]">
+                No Google sign-in accounts found
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {visibleGoogleUsers.map((acct) => {
+                const isLocked = Boolean(acct.blocked);
+                const docRec = acct.role === 'doctor' ? doctorById.get(acct.uid) : undefined;
+                return (
+                  <article
+                    key={acct.uid}
+                    className="p-5 sm:p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="flex items-start gap-4 min-w-0">
+                      {acct.photoURL ? (
+                        <img
+                          src={acct.photoURL}
+                          alt={acct.displayName}
+                          className="w-12 h-12 rounded-xl object-cover border border-[#E4D9BE] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-xl bg-[#0D3B2E] text-[#D8B45F] flex items-center justify-center font-display text-xl font-semibold shrink-0">
+                          {acct.displayName.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="font-display text-2xl font-semibold text-[#0D3B2E] truncate">
+                            {acct.displayName}
+                          </h2>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider ${
+                              acct.role === 'doctor'
+                                ? 'text-[#0D3B2E] bg-[#F2EBD9] border-[#C49A3B]/50'
+                                : 'text-[#1B6650] bg-[#E3EFEA] border-[#1B6650]/30'
+                            }`}
+                          >
+                            {acct.role}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-sky-900 bg-sky-50 border-sky-200">
+                            Google
+                          </span>
+                          {acct.role === 'doctor' && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider ${
+                                docRec
+                                  ? statusTone(docRec.approvalStatus, docRec.blocked)
+                                  : 'text-[#9E7420] bg-[#FDF4DF] border-[#C49A3B]/40'
+                              }`}
+                            >
+                              {docRec
+                                ? docRec.blocked || docRec.approvalStatus === 'locked'
+                                  ? 'Locked'
+                                  : docRec.approvalStatus
+                                : 'Sign-In Only (No Form Yet)'}
+                            </span>
+                          )}
+                          {isLocked && (
+                            <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-rose-800 bg-rose-50 border-rose-200">
+                              Locked
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm text-[#355248] truncate">{acct.email}</p>
+                        <p className="text-xs text-[#4A645B] tabular-nums">
+                          Signed in: {formatTimestampDisplay(acct.createdAt)}
+                          {acct.mobile ? ` · Mobile: ${acct.mobile}` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {docRec ? (
+                        <button
+                          type="button"
+                          onClick={() => void openDoctorDetail(docRec)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] hover:bg-[#0D3B2E]/5 text-xs font-semibold cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View doctor</span>
+                        </button>
+                      ) : acct.role === 'patient' ? (
+                        <button
+                          type="button"
+                          onClick={() => void openPatientDetail(acct)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] hover:bg-[#0D3B2E]/5 text-xs font-semibold cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View info</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={busyId === acct.uid}
+                        onClick={() =>
+                          docRec
+                            ? void handleToggleDoctorLock(docRec)
+                            : void handleTogglePatientLock(acct)
+                        }
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                          isLocked
+                            ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
+                            : 'border-[#C49A3B] text-[#7A570F] hover:bg-[#FDF4DF]'
+                        }`}
+                      >
+                        {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                        <span>{isLocked ? 'Unlock' : 'Block / Lock'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === acct.uid}
+                        onClick={() =>
+                          setDeleteTarget(
+                            docRec
+                              ? {
+                                  type: 'doctor',
+                                  id: docRec.doctorId,
+                                  name: docRec.name,
+                                  slug: docRec.slug,
+                                }
+                              : {
+                                  type: 'patient',
+                                  id: acct.uid,
+                                  name: acct.displayName,
+                                }
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : mode === 'patients' ? (
         visiblePatients.length === 0 ? (
@@ -889,9 +1302,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         >
                           {isLocked ? 'Locked' : 'Active'}
                         </span>
+                        <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-sky-900 bg-sky-50 border-sky-200">
+                          Google
+                        </span>
                       </div>
                       <p className="text-sm text-[#355248] truncate">{patient.email}</p>
                       <p className="text-xs text-[#4A645B] tabular-nums">
+                        Joined: {formatTimestampDisplay(patient.createdAt)} ·{' '}
                         {patient.mobile ? `Mobile: ${patient.mobile}` : 'No mobile saved'}
                         {patient.age ? ` · ${patient.age} yrs` : ''}
                         {patient.gender ? ` · ${patient.gender}` : ''}
@@ -991,6 +1408,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <p className="text-xs text-[#4A645B]">
                         Reg: {doc.registrationNumber} · {doc.stateCouncil} · /dr/{doc.slug}
                       </p>
+                      <p className="text-xs text-[#4A645B]">
+                        Preferred Language:{' '}
+                        <strong className="text-[#0D3B2E]">
+                          {doc.preferredLanguage || (doc.languages && doc.languages[0]) || 'English'}
+                        </strong>
+                      </p>
                       {doc.clinics[0] && (
                         <p className="text-xs text-[#4A645B]">
                           Clinic: {doc.clinics[0].name} — {doc.clinics[0].address}
@@ -1087,6 +1510,92 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </article>
             );
           })}
+          {mode === 'all' && visibleGoogleOnlyDoctors.length > 0 && (
+            <section className="pt-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-bold uppercase tracking-[0.18em] text-[#9E7420]">
+                  Signed in with Google — Registration Incomplete ({visibleGoogleOnlyDoctors.length})
+                </h2>
+              </div>
+              <div className="space-y-3">
+                {visibleGoogleOnlyDoctors.map((acct) => {
+                  const isLocked = Boolean(acct.blocked);
+                  return (
+                    <article
+                      key={acct.uid}
+                      className="p-5 sm:p-6 rounded-2xl bg-[#FDFBF6] border border-dashed border-[#C49A3B]/60 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-4 min-w-0">
+                        {acct.photoURL ? (
+                          <img
+                            src={acct.photoURL}
+                            alt={acct.displayName}
+                            className="w-12 h-12 rounded-xl object-cover border border-[#E4D9BE] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-[#0D3B2E] text-[#D8B45F] flex items-center justify-center font-display text-xl font-semibold shrink-0">
+                            {acct.displayName.charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-display text-2xl font-semibold text-[#0D3B2E] truncate">
+                              {acct.displayName}
+                            </h3>
+                            <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-sky-900 bg-sky-50 border-sky-200">
+                              Google
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-[#9E7420] bg-[#FDF4DF] border-[#C49A3B]/40">
+                              No Form Submitted
+                            </span>
+                            {isLocked && (
+                              <span className="px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wider text-rose-800 bg-rose-50 border-rose-200">
+                                Locked
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm text-[#355248] truncate">{acct.email}</p>
+                          <p className="text-xs text-[#4A645B] tabular-nums">
+                            Signed in: {formatTimestampDisplay(acct.createdAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyId === acct.uid}
+                          onClick={() => void handleTogglePatientLock(acct)}
+                          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                            isLocked
+                              ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
+                              : 'border-[#C49A3B] text-[#7A570F] hover:bg-[#FDF4DF]'
+                          }`}
+                        >
+                          {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          <span>{isLocked ? 'Unlock' : 'Block / Lock'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === acct.uid}
+                          onClick={() =>
+                            setDeleteTarget({
+                              type: 'patient',
+                              id: acct.uid,
+                              name: acct.displayName,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
         </div>
       )}
 
@@ -1101,25 +1610,324 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-6 py-4 bg-[#0D3B2E] text-[#FAF6EE] flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-2xl font-semibold">{doctorDetail.doctor.name}</h2>
-                <p className="text-xs text-[#D8B45F]">
+              <div className="min-w-0">
+                <h2 className="font-display text-2xl font-semibold truncate">{doctorDetail.doctor.name}</h2>
+                <p className="text-xs text-[#D8B45F] truncate">
                   {doctorDetail.doctor.degree} · Reg: {doctorDetail.doctor.registrationNumber}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setDoctorDetail(null)}
-                aria-label="Close doctor details"
-                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#134E3C] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {!doctorDetail.loading && !editingDoctor && (
+                  <button
+                    type="button"
+                    onClick={startAdminDoctorEdit}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-xs font-bold cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit Profile, Payout &amp; Clinics</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingDoctor(false);
+                    setDocEditDraft(null);
+                    setDoctorDetail(null);
+                  }}
+                  aria-label="Close doctor details"
+                  className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#134E3C] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-6 overflow-y-auto space-y-5 text-sm text-[#243E35]">
               {doctorDetail.loading ? (
                 <div className="h-32 rounded-xl bg-[#F2EBD9] animate-pulse" />
+              ) : editingDoctor && docEditDraft ? (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E4D9BE]">
+                    <h3 className="font-semibold text-[#0D3B2E]">
+                      Admin Edit: Locked Profile, Payout &amp; Clinics
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingDoctor(false);
+                        setDocEditDraft(null);
+                      }}
+                      className="text-xs font-semibold text-[#5A736A] hover:text-[#0D3B2E] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">Full Name</label>
+                      <input
+                        value={docEditDraft.name}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, name: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">Registration Number</label>
+                      <input
+                        value={docEditDraft.registrationNumber}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, registrationNumber: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">State Council</label>
+                      <input
+                        value={docEditDraft.stateCouncil}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, stateCouncil: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">Degree</label>
+                      <input
+                        value={docEditDraft.degree}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, degree: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">Experience (yrs)</label>
+                      <input
+                        type="number"
+                        value={docEditDraft.experienceYears}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, experienceYears: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">Consultation Fee (₹)</label>
+                      <input
+                        type="number"
+                        value={docEditDraft.consultationFee}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, consultationFee: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">Preferred Language</label>
+                      <input
+                        value={docEditDraft.preferredLanguage}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, preferredLanguage: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">Phone / Mobile</label>
+                      <input
+                        value={docEditDraft.mobile}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, mobile: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#355248] mb-1">WhatsApp Number</label>
+                      <input
+                        value={docEditDraft.whatsappNumber}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, whatsappNumber: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-[#355248] mb-1">Home Address</label>
+                      <textarea
+                        rows={2}
+                        value={docEditDraft.homeAddress}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, homeAddress: e.target.value } : p))}
+                        className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Payout Details */}
+                  <div className="p-4 rounded-xl bg-white border border-[#E4D9BE] space-y-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold uppercase tracking-wider text-[#9E7420]">Payout Details</span>
+                      <select
+                        value={docEditDraft.payoutMethod}
+                        onChange={(e) =>
+                          setDocEditDraft((p) =>
+                            p ? { ...p, payoutMethod: e.target.value as PayoutMethod } : p
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-[#FAF6EE] border border-[#E4D9BE] font-semibold"
+                      >
+                        <option value="bank">Bank Account</option>
+                        <option value="upi">UPI ID</option>
+                      </select>
+                    </div>
+                    {docEditDraft.payoutMethod === 'bank' ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          value={docEditDraft.bankAccountName}
+                          onChange={(e) => setDocEditDraft((p) => (p ? { ...p, bankAccountName: e.target.value } : p))}
+                          placeholder="Account Holder Name"
+                          className="px-3 py-2 rounded-lg border border-[#E4D9BE]"
+                        />
+                        <input
+                          value={docEditDraft.bankName}
+                          onChange={(e) => setDocEditDraft((p) => (p ? { ...p, bankName: e.target.value } : p))}
+                          placeholder="Bank Name"
+                          className="px-3 py-2 rounded-lg border border-[#E4D9BE]"
+                        />
+                        <input
+                          value={docEditDraft.bankAccountNumber}
+                          onChange={(e) => setDocEditDraft((p) => (p ? { ...p, bankAccountNumber: e.target.value } : p))}
+                          placeholder="Account Number"
+                          className="px-3 py-2 rounded-lg border border-[#E4D9BE] font-mono"
+                        />
+                        <input
+                          value={docEditDraft.bankIfscCode}
+                          onChange={(e) => setDocEditDraft((p) => (p ? { ...p, bankIfscCode: e.target.value.toUpperCase() } : p))}
+                          placeholder="IFSC Code"
+                          className="px-3 py-2 rounded-lg border border-[#E4D9BE] font-mono uppercase"
+                        />
+                      </div>
+                    ) : (
+                      <input
+                        value={docEditDraft.upiId}
+                        onChange={(e) => setDocEditDraft((p) => (p ? { ...p, upiId: e.target.value } : p))}
+                        placeholder="UPI ID (e.g. drname@okaxis)"
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4D9BE] font-mono"
+                      />
+                    )}
+                  </div>
+
+                  {/* Clinics Editor */}
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold uppercase tracking-wider text-[#9E7420]">
+                        Clinics ({docEditDraft.clinics.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDocEditDraft((p) =>
+                            p
+                              ? {
+                                  ...p,
+                                  clinics: [...p.clinics, { name: '', address: '', timings: '', phone: '' }],
+                                }
+                              : p
+                          )
+                        }
+                        className="inline-flex items-center gap-1 font-semibold text-[#0D3B2E] cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Add Clinic
+                      </button>
+                    </div>
+                    {docEditDraft.clinics.map((c, idx) => (
+                      <div key={idx} className="p-3 rounded-xl bg-white border border-[#E4D9BE] grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          value={c.name}
+                          onChange={(e) =>
+                            setDocEditDraft((p) =>
+                              p
+                                ? {
+                                    ...p,
+                                    clinics: p.clinics.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
+                                  }
+                                : p
+                            )
+                          }
+                          placeholder="Clinic Name"
+                          className="px-3 py-1.5 rounded-lg border border-[#E4D9BE]"
+                        />
+                        <div className="flex gap-2">
+                          <input
+                            value={c.phone || ''}
+                            onChange={(e) =>
+                              setDocEditDraft((p) =>
+                                p
+                                  ? {
+                                      ...p,
+                                      clinics: p.clinics.map((x, i) => (i === idx ? { ...x, phone: e.target.value } : x)),
+                                    }
+                                  : p
+                              )
+                            }
+                            placeholder="Clinic Phone"
+                            className="flex-1 px-3 py-1.5 rounded-lg border border-[#E4D9BE]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDocEditDraft((p) =>
+                                p ? { ...p, clinics: p.clinics.filter((_, i) => i !== idx) } : p
+                              )
+                            }
+                            className="p-1.5 text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                            aria-label="Remove clinic"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <input
+                          value={c.address}
+                          onChange={(e) =>
+                            setDocEditDraft((p) =>
+                              p
+                                ? {
+                                    ...p,
+                                    clinics: p.clinics.map((x, i) => (i === idx ? { ...x, address: e.target.value } : x)),
+                                  }
+                                : p
+                            )
+                          }
+                          placeholder="Clinic Address"
+                          className="px-3 py-1.5 rounded-lg border border-[#E4D9BE]"
+                        />
+                        <input
+                          value={c.timings}
+                          onChange={(e) =>
+                            setDocEditDraft((p) =>
+                              p
+                                ? {
+                                    ...p,
+                                    clinics: p.clinics.map((x, i) => (i === idx ? { ...x, timings: e.target.value } : x)),
+                                  }
+                                : p
+                            )
+                          }
+                          placeholder="Timings"
+                          className="px-3 py-1.5 rounded-lg border border-[#E4D9BE]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingDoctor(false);
+                        setDocEditDraft(null);
+                      }}
+                      className="px-4 py-2 rounded-xl border border-[#E4D9BE] text-xs font-semibold text-[#355248] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingDoctorEdit}
+                      onClick={() => void handleSaveAdminDoctorEdit()}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#D8B45F]" />
+                      <span>{savingDoctorEdit ? 'Saving...' : 'Save Changes'}</span>
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <>
                   <section className="p-4 rounded-xl bg-[#FDFBF6] border border-[#E4D9BE] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1127,11 +1935,38 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <div><strong>Experience:</strong> {doctorDetail.doctor.experienceYears} years</div>
                     <div><strong>Specialization:</strong> {doctorDetail.doctor.specialization || '—'}</div>
                     <div><strong>Consultation Fee:</strong> ₹{doctorDetail.doctor.consultationFee ?? 0}</div>
+                    <div>
+                      <strong>Preferred Language:</strong>{' '}
+                      {doctorDetail.doctor.preferredLanguage ||
+                        (doctorDetail.doctor.languages && doctorDetail.doctor.languages[0]) ||
+                        'English'}
+                    </div>
                     <div><strong>Booking Slug:</strong> /dr/{doctorDetail.doctor.slug}</div>
                     <div><strong>Available Days:</strong> {doctorDetail.doctor.availableDays.join(', ') || '—'}</div>
                     <div className="sm:col-span-2">
                       <strong>Time Slots:</strong> {doctorDetail.doctor.timeSlots.join(', ') || '—'}
                     </div>
+                    {doctorDetail.doctor.scheduleByMode && (
+                      <div className="sm:col-span-2 pt-2 border-t border-[#E4D9BE] space-y-1">
+                        <div className="font-semibold text-[#0D3B2E]">Schedule by Consultation Type:</div>
+                        {(['online', 'clinic', 'panchkarma'] as const).map((m) => {
+                          const s = doctorDetail.doctor.scheduleByMode?.[m];
+                          if (!s) return null;
+                          const label =
+                            m === 'clinic'
+                              ? 'Clinic Visit'
+                              : m === 'panchkarma'
+                                ? 'Panchkarma Slot'
+                                : 'Online Consultation';
+                          return (
+                            <div key={m} className="text-[11px] text-[#355248]">
+                              <strong>{label}:</strong> {(s.availableDays || []).join(', ') || '—'} ·{' '}
+                              {(s.timeSlots || []).join(', ') || '—'}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                     {doctorDetail.doctor.bio && (
                       <div className="sm:col-span-2">
                         <strong>Bio:</strong> {doctorDetail.doctor.bio}
@@ -1141,10 +1976,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <div><strong>Total Prescriptions:</strong> {doctorDetail.prescriptions.length}</div>
                   </section>
 
-                  <section className="p-4 rounded-xl bg-white border border-[#E4D9BE] space-y-2 text-xs">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#9E7420]">
-                      Private Contact &amp; Certificate
-                    </h3>
+                  <section className="p-4 rounded-xl bg-white border border-[#E4D9BE] space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#9E7420]">
+                        Private Contact, Payout &amp; Certificate
+                      </h3>
+                      {doctorDetail.priv?.payoutConsentGiven && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E3EFEA] border border-[#1B6650]/30 text-[10px] font-semibold text-[#1B6650] uppercase tracking-wider">
+                          <Lock className="w-3 h-3" />
+                          Consent Locked
+                        </span>
+                      )}
+                    </div>
                     {doctorDetail.priv ? (
                       <>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1154,6 +1997,34 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <strong>Home address:</strong> {doctorDetail.priv.homeAddress}
                           </div>
                         </div>
+
+                        <div className="p-3 rounded-lg bg-[#FAF6EE] border border-[#E4D9BE] space-y-1">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-[#0D3B2E]">
+                            Payout Settlement Details
+                          </div>
+                          {!doctorDetail.priv.payoutMethod ? (
+                            <p className="text-[#5A736A]">Not added by doctor yet.</p>
+                          ) : doctorDetail.priv.payoutMethod === 'upi' ? (
+                            <div>
+                              <strong>UPI ID:</strong>{' '}
+                              <span className="font-mono font-semibold text-[#0D3B2E]">
+                                {doctorDetail.priv.upiId || '—'}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <div><strong>Account Holder:</strong> {doctorDetail.priv.bankAccountName || '—'}</div>
+                              <div><strong>Bank:</strong> {doctorDetail.priv.bankName || '—'}</div>
+                              <div className="font-mono">
+                                <strong>Account No.:</strong> {doctorDetail.priv.bankAccountNumber || '—'}
+                              </div>
+                              <div className="font-mono">
+                                <strong>IFSC:</strong> {doctorDetail.priv.bankIfscCode || '—'}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
                         {doctorDetail.priv.certificateDataUrl ? (
                           <button
                             type="button"

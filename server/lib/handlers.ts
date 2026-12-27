@@ -30,13 +30,14 @@ import {
   makeBookingId,
   parseIstSlotEpochMs,
   signQuotePayload,
+  validateSafeExternalUrl,
   verifyQuoteToken,
   verifyYoupiWebhookSignature,
 } from './payments.ts';
 import {
-  acquireAmountLock,
+  acquireFinalAmountLock,
   claimWebhookDelivery,
-  getActivePaiseSet,
+  getActiveFinalAmountSet,
   getYoupiEvent,
   isRedisConfigured,
   listYoupiEvents,
@@ -258,6 +259,16 @@ export async function handleYoupiWebhook(req: ApiRequest, res: ApiResponse): Pro
     .toUpperCase()
     .slice(0, 60);
 
+  if (eventName === 'SYNC.PING' || eventName === 'SYNC_PING' || eventName === 'PING') {
+    sendJson(res, 200, {
+      received: true,
+      pong: true,
+      businessSlug: 'ayurveez-connect',
+      signatureScheme: verification.scheme,
+    });
+    return;
+  }
+
   let claimedDelivery = false;
   try {
     if (deliveryId) {
@@ -398,14 +409,10 @@ export async function handleYoupiListEvents(req: ApiRequest, res: ApiResponse): 
     let syncConfigured = false;
     let syncHost = '';
     if (syncUrlRaw && syncSecret) {
-      try {
-        const parsed = new URL(syncUrlRaw);
-        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-          syncConfigured = true;
-          syncHost = parsed.host;
-        }
-      } catch {
-        syncConfigured = false;
+      const checked = validateSafeExternalUrl(syncUrlRaw);
+      if (checked.ok) {
+        syncConfigured = true;
+        syncHost = checked.url.host;
       }
     }
 
@@ -418,6 +425,7 @@ export async function handleYoupiListEvents(req: ApiRequest, res: ApiResponse): 
       gatewayHost: cfg.configured ? cfg.host : '',
       syncConfigured,
       syncHost,
+      publicWebhookUrl: `${getPublicSiteUrl()}/api/youpi/webhook`,
     });
   } catch (error: unknown) {
     const message =
@@ -444,17 +452,12 @@ export async function handleGatewaySync(req: ApiRequest, res: ApiResponse): Prom
       });
       return;
     }
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(syncUrlRaw);
-      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-        throw new Error('Invalid protocol');
-      }
-    } catch {
+    const checked = validateSafeExternalUrl(syncUrlRaw);
+    if (!checked.ok) {
       sendJson(res, 400, {
         synced: false,
         configured: false,
-        message: 'AYURVEEZ_PG_SYNC_WEBHOOK_URL must be a valid HTTP/HTTPS URL.',
+        message: `Invalid AYURVEEZ_PG_SYNC_WEBHOOK_URL: ${checked.error}`,
       });
       return;
     }
@@ -478,8 +481,10 @@ export async function handleGatewaySync(req: ApiRequest, res: ApiResponse): Prom
       .update(`${timestamp}.${payloadStr}`)
       .digest('hex');
 
-    const upstream = await fetch(parsedUrl.toString(), {
+    const upstream = await fetch(checked.url.toString(), {
       method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
       headers: {
         'Content-Type': 'application/json',
         'X-Gateway-Event': eventType,
@@ -532,11 +537,23 @@ export async function handlePaymentQuote(req: ApiRequest, res: ApiResponse): Pro
     const doctorId = typeof body.doctorId === 'string' ? body.doctorId.trim() : '';
     const date = typeof body.date === 'string' ? body.date.trim() : '';
     const slot = typeof body.slot === 'string' ? body.slot.trim() : '';
-    const excludeRaw = Array.isArray(body.excludePaise) ? body.excludePaise : [];
-    const excludeSet = new Set<number>(
-      excludeRaw
+    const rawMode = typeof body.consultationMode === 'string' ? body.consultationMode.trim() : '';
+    const consultationMode =
+      rawMode === 'online' || rawMode === 'clinic' || rawMode === 'panchkarma'
+        ? rawMode
+        : undefined;
+    const rawCallType = typeof body.onlineCallType === 'string' ? body.onlineCallType.trim() : '';
+    const onlineCallType =
+      consultationMode === 'online' && (rawCallType === 'video' || rawCallType === 'phone')
+        ? rawCallType
+        : undefined;
+    const excludeAmountRaw = Array.isArray(body.excludeAmountPaise)
+      ? body.excludeAmountPaise
+      : [];
+    const excludeAmountSet = new Set<number>(
+      excludeAmountRaw
         .map((x: unknown) => Math.round(Number(x)))
-        .filter((n: number) => Number.isInteger(n) && n >= 1 && n <= 99)
+        .filter((n: number) => Number.isInteger(n) && n >= 1 && n <= 10000099)
     );
 
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(doctorId)) {
@@ -572,9 +589,19 @@ export async function handlePaymentQuote(req: ApiRequest, res: ApiResponse): Pro
     }
 
     const doctorName = parseFirestoreString(doctorFields.name) || 'Ayurvedic Doctor';
-    const rawFee = parseFirestoreNumber(doctorFields.consultationFee);
+    const baseFee = parseFirestoreNumber(doctorFields.consultationFee);
+    const videoFee = parseFirestoreNumber(doctorFields.videoConsultationFee);
+    const phoneFee = parseFirestoreNumber(doctorFields.phoneConsultationFee);
+    let selectedFee = baseFee;
+    if (onlineCallType === 'video' && videoFee !== null && videoFee >= 0 && videoFee <= 50000) {
+      selectedFee = videoFee;
+    } else if (onlineCallType === 'phone' && phoneFee !== null && phoneFee >= 0 && phoneFee <= 50000) {
+      selectedFee = phoneFee;
+    }
     const consultationFee =
-      rawFee !== null && rawFee >= 0 && rawFee <= 50000 ? Math.round(rawFee * 100) / 100 : 0;
+      selectedFee !== null && selectedFee >= 0 && selectedFee <= 50000
+        ? Math.round(selectedFee * 100) / 100
+        : 0;
 
     const rawPct = platformFields ? parseFirestoreNumber(platformFields.platformFeePct) : null;
     const platformFeePct =
@@ -582,63 +609,80 @@ export async function handlePaymentQuote(req: ApiRequest, res: ApiResponse): Pro
         ? Math.round(rawPct * 100) / 100
         : DEFAULT_PLATFORM_FEE_PCT;
 
-    // Integer paise math (no floating-point drift)
+    // Integer paise math (no floating-point drift):
+    // 1. Subtract 1-99 paise from the exact price as a disclosed discount; NEVER add or round up.
+    // 2. Lock the FINAL payable amountPaise so it is strictly unique across ALL active orders.
     const consultationFeePaise = Math.round(consultationFee * 100);
     const platformFeePaise = Math.round((consultationFeePaise * platformFeePct) / 100);
     const rawTotalPaise = consultationFeePaise + platformFeePaise;
-    const roundedBaseRupees = Math.ceil(rawTotalPaise / 100);
-    const roundedBasePaise = roundedBaseRupees * 100;
-    const roundUpDiffPaise = roundedBasePaise - rawTotalPaise;
 
-    const activePaise = await getActivePaiseSet(roundedBaseRupees);
-    const availablePaise: number[] = [];
-    for (let p = 1; p <= 99; p++) {
-      if (excludeSet.has(p) || activePaise.has(p)) continue;
-      availablePaise.push(p);
-    }
-
-    if (availablePaise.length === 0) {
-      sendJson(res, 409, {
-        error:
-          'All unique payment matching amounts for this fee are currently active. Please try again shortly or contact ayurveez@gmail.com.',
+    if (rawTotalPaise < 2) {
+      sendJson(res, 400, {
+        error: 'Consultation fee must be at least ₹1 to generate a unique discounted payment amount.',
       });
       return;
     }
 
-    // Shuffle candidate order and atomically reserve via Redis SET NX EX so concurrent requests never collide
+    const maxDiscountPaise = Math.min(99, rawTotalPaise - 1);
+    const minAmountPaise = rawTotalPaise - maxDiscountPaise;
+    const maxAmountPaise = rawTotalPaise - 1;
+
+    const activeFinalAmounts = await getActiveFinalAmountSet(minAmountPaise, maxAmountPaise);
+    const availableDiscounts: number[] = [];
+    for (let d = 1; d <= maxDiscountPaise; d++) {
+      const candidateAmountPaise = rawTotalPaise - d;
+      if (excludeAmountSet.has(candidateAmountPaise) || activeFinalAmounts.has(candidateAmountPaise)) {
+        continue;
+      }
+      availableDiscounts.push(d);
+    }
+
+    if (availableDiscounts.length === 0) {
+      sendJson(res, 409, {
+        error:
+          'All unique discounted payment amounts near this fee are currently active. Please try again shortly or contact ayurveez@gmail.com.',
+      });
+      return;
+    }
+
+    // Shuffle candidate order and atomically reserve final payable amount via Redis SET NX EX
     const bookingId = makeBookingId(date);
     const nowMs = Date.now();
     const expiresAtMs = nowMs + AMOUNT_LOCK_TTL_MS;
-    let uniquePaise = 0;
+    let discountPaise = 0;
 
-    const candidates = [...availablePaise];
+    const candidates = [...availableDiscounts];
     for (let i = candidates.length - 1; i > 0; i--) {
       const j = crypto.randomInt(0, i + 1);
       [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
     }
 
-    for (const candidate of candidates) {
-      const acquired = await acquireAmountLock(roundedBaseRupees, candidate, bookingId, expiresAtMs);
+    for (const candidateDiscount of candidates) {
+      const candidateAmountPaise = rawTotalPaise - candidateDiscount;
+      const acquired = await acquireFinalAmountLock(candidateAmountPaise, bookingId, expiresAtMs);
       if (acquired) {
-        uniquePaise = candidate;
+        discountPaise = candidateDiscount;
         break;
       }
     }
 
-    if (!uniquePaise) {
+    if (!discountPaise) {
       sendJson(res, 409, {
         error:
-          'All unique payment matching amounts for this fee are currently active. Please try again shortly or contact ayurveez@gmail.com.',
+          'All unique discounted payment amounts near this fee are currently active. Please try again shortly or contact ayurveez@gmail.com.',
       });
       return;
     }
 
-    const amountLockId = `${roundedBaseRupees}_${uniquePaise}`;
-    const amountPaise = roundedBasePaise + uniquePaise;
+    const amountPaise = rawTotalPaise - discountPaise;
+    const roundedBaseRupees = Math.floor(amountPaise / 100);
+    const amountLockId = `amt_${amountPaise}`;
     const totalPayable = Number((amountPaise / 100).toFixed(2));
     const platformFee = Number((platformFeePaise / 100).toFixed(2));
-    const roundUpDiff = Number((roundUpDiffPaise / 100).toFixed(2));
-    const matchingAmount = Number((uniquePaise / 100).toFixed(2));
+    const roundUpDiff = 0;
+    const discountAmount = Number((discountPaise / 100).toFixed(2));
+    const uniquePaise = discountPaise;
+    const matchingAmount = discountAmount;
 
     const upiUri = `upi://pay?pa=${encodeURIComponent(AYURVEEZ_UPI_ID)}&pn=${encodeURIComponent(
       AYURVEEZ_PAYEE_NAME
@@ -651,11 +695,15 @@ export async function handlePaymentQuote(req: ApiRequest, res: ApiResponse): Pro
       doctorName,
       date,
       slot,
+      ...(consultationMode ? { consultationMode } : {}),
+      ...(onlineCallType ? { onlineCallType } : {}),
       consultationFee,
       platformFeePct,
       platformFee,
       roundUpDiff,
       roundedBaseRupees,
+      discountPaise,
+      discountAmount,
       uniquePaise,
       matchingAmount,
       totalPayable,

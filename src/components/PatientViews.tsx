@@ -9,6 +9,7 @@ import {
   updateUserProfileFields,
 } from '../lib/firestoreService';
 import {
+  formatConsultationModeLabel,
   formatInr,
   formatStatusLabel,
   stripSampleDraftLabel,
@@ -139,10 +140,13 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
                   )}
                 </div>
 
-                {apt.consultationMode === 'clinic' ? (
+                {apt.consultationMode === 'clinic' || apt.consultationMode === 'panchkarma' ? (
                   <p className="text-xs text-[#4A645B]">
-                    <span className="font-semibold text-[#0D3B2E]">Clinic visit:</span>{' '}
-                    {apt.clinicName}{apt.clinicAddress ? ` — ${apt.clinicAddress}` : ''}
+                    <span className="font-semibold text-[#0D3B2E]">
+                      {formatConsultationModeLabel(apt.consultationMode)}:
+                    </span>{' '}
+                    {apt.clinicName || 'Clinic location TBD'}
+                    {apt.clinicAddress ? ` — ${apt.clinicAddress}` : ''}
                   </p>
                 ) : (
                   <p className="text-xs font-medium text-[#1B6650]">Online consultation</p>

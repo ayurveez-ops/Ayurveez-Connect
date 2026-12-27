@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { registerDoctorApplication } from '../lib/firestoreService';
-import { ALL_DAYS, DEFAULT_SLOTS, type ClinicInfo } from '../lib/types';
+import { ALL_DAYS, DEFAULT_SLOTS, type ClinicInfo, type ScheduleByMode } from '../lib/types';
 import type { AppRoute } from './ShellHeader';
 
 interface DoctorRegistrationViewProps {
@@ -63,6 +63,12 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
   const [stateCouncil, setStateCouncil] = useState(doctorProfile?.stateCouncil || '');
   const [specialization, setSpecialization] = useState(doctorProfile?.specialization || 'Kayachikitsa & General Ayurveda');
   const [consultationFee, setConsultationFee] = useState(String(doctorProfile?.consultationFee ?? '500'));
+  const [videoConsultationFee, setVideoConsultationFee] = useState(
+    String(doctorProfile?.videoConsultationFee ?? doctorProfile?.consultationFee ?? '500')
+  );
+  const [phoneConsultationFee, setPhoneConsultationFee] = useState(
+    String(doctorProfile?.phoneConsultationFee ?? doctorProfile?.consultationFee ?? '400')
+  );
   const [bio, setBio] = useState(doctorProfile?.bio || '');
   const [certificateName, setCertificateName] = useState('');
   const [certificateDataUrl, setCertificateDataUrl] = useState('');
@@ -79,6 +85,30 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
   );
   const [timeSlots, setTimeSlots] = useState<string[]>(
     doctorProfile?.timeSlots?.length ? doctorProfile.timeSlots : DEFAULT_SLOTS.slice(2, 8)
+  );
+  const [runsPanchkarmaClinic, setRunsPanchkarmaClinic] = useState<boolean>(
+    Boolean(doctorProfile?.runsPanchkarmaClinic)
+  );
+  const [panchkarmaClinicSameAsMain, setPanchkarmaClinicSameAsMain] = useState<boolean>(
+    doctorProfile?.panchkarmaClinicSameAsMain !== false
+  );
+  const [panchkarmaClinic, setPanchkarmaClinic] = useState<ClinicInfo>(
+    doctorProfile?.panchkarmaClinic || {
+      name: '',
+      address: '',
+      timings: '08:00 AM – 12:00 PM',
+      phone: '',
+    }
+  );
+  const [panchkarmaDays, setPanchkarmaDays] = useState<string[]>(
+    doctorProfile?.scheduleByMode?.panchkarma?.availableDays?.length
+      ? doctorProfile.scheduleByMode.panchkarma.availableDays
+      : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  );
+  const [panchkarmaSlots, setPanchkarmaSlots] = useState<string[]>(
+    doctorProfile?.scheduleByMode?.panchkarma?.timeSlots?.length
+      ? doctorProfile.scheduleByMode.panchkarma.timeSlots
+      : DEFAULT_SLOTS.slice(0, 6)
   );
 
   // 1. Require Google sign-in first
@@ -246,6 +276,12 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
         setError('Please add at least one clinic with name and address.');
         return false;
       }
+      if (runsPanchkarmaClinic && !panchkarmaClinicSameAsMain) {
+        if (!panchkarmaClinic.name.trim() || !panchkarmaClinic.address.trim()) {
+          setError('Please enter your separate Panchkarma clinic name and address.');
+          return false;
+        }
+      }
     }
     setError(null);
     return true;
@@ -256,12 +292,40 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
     setSubmitting(true);
     setError(null);
     try {
+      const validClinics = clinics.filter((c) => c.name.trim() && c.address.trim());
+      const mainClinicName = validClinics[0]?.name.trim() || '';
+      const pkClinicName = runsPanchkarmaClinic
+        ? panchkarmaClinicSameAsMain
+          ? mainClinicName
+          : panchkarmaClinic.name.trim()
+        : '';
+      const baseDays = availableDays.length ? availableDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+      const baseSlots = timeSlots.length ? timeSlots : DEFAULT_SLOTS.slice(2, 8);
+      const scheduleByMode: ScheduleByMode = {
+        online: { availableDays: baseDays, timeSlots: baseSlots },
+        clinic: {
+          availableDays: baseDays,
+          timeSlots: baseSlots,
+          ...(mainClinicName ? { clinicName: mainClinicName } : {}),
+        },
+        ...(runsPanchkarmaClinic
+          ? {
+              panchkarma: {
+                availableDays: panchkarmaDays.length ? panchkarmaDays : baseDays,
+                timeSlots: panchkarmaSlots.length ? panchkarmaSlots : DEFAULT_SLOTS.slice(0, 6),
+                ...(pkClinicName ? { clinicName: pkClinicName } : {}),
+              },
+            }
+          : {}),
+      };
+
       const slug = await registerDoctorApplication({
         doctorId: user.uid,
         email: user.email || '',
         name: name.trim(),
         photoURL,
         mobile: mobile.trim(),
+        whatsappNumber: mobile.trim(),
         degree: degree.trim(),
         experienceYears: Number(experienceYears) || 0,
         registrationNumber: registrationNumber.trim(),
@@ -269,12 +333,18 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
         specialization: specialization.trim(),
         bio: bio.trim(),
         consultationFee: Number(consultationFee) || 0,
+        videoConsultationFee: Number(videoConsultationFee) || Number(consultationFee) || 0,
+        phoneConsultationFee: Number(phoneConsultationFee) || Number(consultationFee) || 0,
         homeAddress: homeAddress.trim(),
         certificateName,
         certificateDataUrl,
-        clinics: clinics.filter((c) => c.name.trim() && c.address.trim()),
-        availableDays: availableDays.length ? availableDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
-        timeSlots: timeSlots.length ? timeSlots : DEFAULT_SLOTS.slice(2, 8),
+        clinics: validClinics,
+        runsPanchkarmaClinic,
+        panchkarmaClinicSameAsMain: runsPanchkarmaClinic ? panchkarmaClinicSameAsMain : false,
+        ...(runsPanchkarmaClinic && !panchkarmaClinicSameAsMain ? { panchkarmaClinic } : {}),
+        availableDays: baseDays,
+        timeSlots: baseSlots,
+        scheduleByMode,
         languages: ['English', 'Hindi'],
       });
       await refreshProfile();
@@ -366,7 +436,9 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
             </div>
 
             <div>
-              <label className={labelCls}>Mobile number (private)</label>
+              <label className={labelCls}>
+                Mobile / WhatsApp number (private, used for patient reminders)
+              </label>
               <input
                 type="tel"
                 value={mobile}
@@ -450,14 +522,42 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
                 />
               </div>
               <div>
-                <label className={labelCls}>Consultation fee (₹)</label>
+                <label className={labelCls}>Clinic / Base fee (₹)</label>
                 <input
                   type="number"
                   min={0}
+                  max={50000}
                   value={consultationFee}
                   onChange={(e) => setConsultationFee(e.target.value)}
                   className={inputCls}
                 />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] p-4">
+              <div>
+                <label className={labelCls}>Online Video Call fee (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={videoConsultationFee}
+                  onChange={(e) => setVideoConsultationFee(e.target.value)}
+                  className={inputCls}
+                />
+                <p className="text-[11px] text-[#4A645B] mt-1">Shown when patient chooses Video Call online.</p>
+              </div>
+              <div>
+                <label className={labelCls}>Online Phone Call fee (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={phoneConsultationFee}
+                  onChange={(e) => setPhoneConsultationFee(e.target.value)}
+                  className={inputCls}
+                />
+                <p className="text-[11px] text-[#4A645B] mt-1">Shown when patient chooses Phone Call online.</p>
               </div>
             </div>
 
@@ -658,6 +758,149 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
                   );
                 })}
               </div>
+            </div>
+
+            {/* Panchkarma Clinic Question */}
+            <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-4">
+              <div className="space-y-2">
+                <label className={labelCls}>Do you run a Panchkarma clinic?</label>
+                <div className="grid grid-cols-2 gap-2.5 max-w-xs">
+                  <button
+                    type="button"
+                    onClick={() => setRunsPanchkarmaClinic(true)}
+                    className={`py-2.5 px-4 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                      runsPanchkarmaClinic
+                        ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
+                        : 'bg-white text-[#0D3B2E] border-[#E4D9BE]'
+                    }`}
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRunsPanchkarmaClinic(false)}
+                    className={`py-2.5 px-4 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                      !runsPanchkarmaClinic
+                        ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
+                        : 'bg-white text-[#0D3B2E] border-[#E4D9BE]'
+                    }`}
+                  >
+                    No
+                  </button>
+                </div>
+              </div>
+
+              {runsPanchkarmaClinic && (
+                <div className="space-y-4 pt-2 border-t border-[#E4D9BE]">
+                  <label className="flex items-start gap-2.5 text-xs sm:text-sm text-[#102A22] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={panchkarmaClinicSameAsMain}
+                      onChange={(e) => setPanchkarmaClinicSameAsMain(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded accent-[#0D3B2E] shrink-0"
+                    />
+                    <span>Panchkarma clinic is the same as my main practice clinic</span>
+                  </label>
+
+                  {!panchkarmaClinicSameAsMain && (
+                    <div className="space-y-2.5">
+                      <p className="text-xs font-semibold text-[#0D3B2E]">
+                        Panchkarma clinic details
+                      </p>
+                      <input
+                        type="text"
+                        value={panchkarmaClinic.name}
+                        onChange={(e) =>
+                          setPanchkarmaClinic((prev) => ({ ...prev, name: e.target.value }))
+                        }
+                        placeholder="Panchkarma clinic name"
+                        className={inputCls}
+                      />
+                      <input
+                        type="text"
+                        value={panchkarmaClinic.address}
+                        onChange={(e) =>
+                          setPanchkarmaClinic((prev) => ({ ...prev, address: e.target.value }))
+                        }
+                        placeholder="Panchkarma clinic address"
+                        className={inputCls}
+                      />
+                      <input
+                        type="text"
+                        value={panchkarmaClinic.timings}
+                        onChange={(e) =>
+                          setPanchkarmaClinic((prev) => ({ ...prev, timings: e.target.value }))
+                        }
+                        placeholder="Timings (e.g. 8:00 AM – 12:00 PM)"
+                        className={inputCls}
+                      />
+                      <input
+                        type="tel"
+                        value={panchkarmaClinic.phone || ''}
+                        onChange={(e) =>
+                          setPanchkarmaClinic((prev) => ({ ...prev, phone: e.target.value }))
+                        }
+                        placeholder="Panchkarma clinic contact number"
+                        className={inputCls}
+                      />
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <label className={labelCls}>Panchkarma available days</label>
+                    <div className="flex flex-wrap gap-2">
+                      {ALL_DAYS.map((day) => {
+                        const active = panchkarmaDays.includes(day);
+                        return (
+                          <button
+                            key={day}
+                            type="button"
+                            onClick={() =>
+                              setPanchkarmaDays((prev) =>
+                                prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+                              )
+                            }
+                            className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer border transition-colors ${
+                              active
+                                ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
+                                : 'bg-white text-[#0D3B2E] border-[#E4D9BE]'
+                            }`}
+                          >
+                            {day}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className={labelCls}>Panchkarma time slots</label>
+                    <div className="flex flex-wrap gap-2">
+                      {DEFAULT_SLOTS.map((slot) => {
+                        const active = panchkarmaSlots.includes(slot);
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() =>
+                              setPanchkarmaSlots((prev) =>
+                                prev.includes(slot) ? prev.filter((s) => s !== slot) : [...prev, slot]
+                              )
+                            }
+                            className={`px-3 py-2 rounded-xl text-xs font-medium cursor-pointer border tabular-nums transition-colors ${
+                              active
+                                ? 'bg-[#C49A3B] text-[#09261E] border-[#C49A3B] font-semibold'
+                                : 'bg-white text-[#355248] border-[#E4D9BE]'
+                            }`}
+                          >
+                            {slot}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex gap-3 pt-2">

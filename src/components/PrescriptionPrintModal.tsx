@@ -3,7 +3,6 @@ import {
   Download,
   Image as ImageIcon,
   X,
-  AlertTriangle,
   Loader2,
   Phone,
   MapPin,
@@ -140,7 +139,6 @@ export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
   const clinicAddr = prescription.clinicAddress || fallbackClinic?.address || '';
   const clinicContact = prescription.clinicPhone || fallbackClinic?.phone || '';
 
-  const isDraft = prescription.status === 'draft';
   const safeFileId = prescription.prescriptionId.replace(/[^a-zA-Z0-9_-]/g, '') || 'prescription';
 
   const renderCanvas = async (): Promise<HTMLCanvasElement> => {
@@ -305,7 +303,7 @@ export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <HeartPulse className="w-4 h-4 text-emerald-200 shrink-0" />
             <span className="text-sm font-semibold truncate">
-              {isDraft ? 'Draft Prescription' : 'Official Ayurvedic Prescription'}
+              Official Ayurvedic Prescription
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
@@ -360,14 +358,6 @@ export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
         {/* Exact Medicos Area Prescription Pad when snapshot exists */}
         {medicosSnapshot ? (
           <div ref={medicosWrapperRef} className="p-2 sm:p-4 bg-slate-100/70">
-            {isDraft && (
-              <div className="max-w-4xl mx-auto mb-2 flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
-                <span>
-                  DRAFT — Not yet approved or visible to the patient. Review and click &ldquo;Approve &amp; Send to Patient&rdquo; to finalize.
-                </span>
-              </div>
-            )}
             <PrescriptionPadView
               result={medicosSnapshot.result}
               patientName={prescription.patientName}
@@ -413,15 +403,6 @@ export const PrescriptionPrintModal: React.FC<PrescriptionPrintModalProps> = ({
                 AYURVEEZ
               </span>
             </div>
-
-            {isDraft && (
-              <div className="mb-4 flex items-start gap-2.5 p-3 rounded-xl bg-[#fffbeb] border border-[#f59e0b] text-[#78350f] text-xs font-semibold font-sans">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#b45309]" />
-                <span>
-                  DRAFT — Not yet approved or visible to the patient. Review and click &ldquo;Approve &amp; Send&rdquo; to finalize.
-                </span>
-              </div>
-            )}
 
             {/* Clinical Letterhead Header matching Medicos Area */}
             <div className="border-b-2 border-[#047857] pb-4 font-sans">

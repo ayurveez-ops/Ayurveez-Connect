@@ -15,13 +15,13 @@ import {
   User,
   LayoutDashboard,
   Users,
-  Building2,
   Link2,
   ShieldCheck,
   UserCheck,
   Store,
   Package,
   CreditCard,
+  UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getCopy } from '../lib/i18n';
@@ -40,11 +40,15 @@ export type AppRoute =
   | { view: 'doctor_prescriptions' }
   | { view: 'doctor_clinics' }
   | { view: 'doctor_link' }
+  | { view: 'doctor_inventory' }
+  | { view: 'doctor_team' }
   | { view: 'consultation'; appointmentId: string }
   | { view: 'admin_dashboard'; tab?: 'overview' | 'payments' | 'businesses' | 'catalog' }
   | { view: 'admin_pending' }
   | { view: 'admin_all' }
   | { view: 'admin_patients' }
+  | { view: 'admin_google_users' }
+  | { view: 'team_portal'; slug: string }
   | { view: 'privacy' }
   | { view: 'terms' };
 
@@ -214,8 +218,9 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                 <>
                   <DrawerItem icon={<LayoutDashboard className="w-4 h-4" />} label="Dashboard" onClick={() => go({ view: 'doctor_dashboard' })} />
                   <DrawerItem icon={<Users className="w-4 h-4" />} label="Today's queue" onClick={() => go({ view: 'doctor_queue' })} />
-                  <DrawerItem icon={<FileText className="w-4 h-4" />} label="Prescriptions" onClick={() => go({ view: 'doctor_prescriptions' })} />
-                  <DrawerItem icon={<Building2 className="w-4 h-4" />} label="My clinics" onClick={() => go({ view: 'doctor_clinics' })} />
+                  <DrawerItem icon={<FileText className="w-4 h-4" />} label="Patients & Prescription" onClick={() => go({ view: 'doctor_prescriptions' })} />
+                  <DrawerItem icon={<Package className="w-4 h-4" />} label="Inventory" onClick={() => go({ view: 'doctor_inventory' })} />
+                  <DrawerItem icon={<UserPlus className="w-4 h-4" />} label="Team Manage" onClick={() => go({ view: 'doctor_team' })} />
                   <DrawerItem icon={<Link2 className="w-4 h-4" />} label="My link" onClick={() => go({ view: 'doctor_link' })} />
                   <DrawerItem icon={<User className="w-4 h-4" />} label="Profile" onClick={() => go({ view: 'profile' })} />
                   <div className="pt-2 mt-2 border-t border-[#E4D9BE]">
@@ -233,6 +238,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                   <DrawerItem icon={<UserCheck className="w-4 h-4" />} label="Pending doctors" onClick={() => go({ view: 'admin_pending' })} />
                   <DrawerItem icon={<ShieldCheck className="w-4 h-4" />} label="All doctors" onClick={() => go({ view: 'admin_all' })} />
                   <DrawerItem icon={<Users className="w-4 h-4" />} label="Patients" onClick={() => go({ view: 'admin_patients' })} />
+                  <DrawerItem icon={<User className="w-4 h-4" />} label="Google Sign-Ins" onClick={() => go({ view: 'admin_google_users' })} />
                   <div className="pt-2 mt-2 border-t border-[#E4D9BE]">
                     <DrawerItem icon={<LogOut className="w-4 h-4" />} label="Sign out" onClick={handleSignOut} />
                   </div>

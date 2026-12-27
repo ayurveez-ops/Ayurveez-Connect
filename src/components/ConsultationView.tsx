@@ -13,8 +13,12 @@ import {
   listDoctorPrescriptions,
   savePrescriptionRecord,
   triggerPrescriptionEmail,
+  updatePrescriptionFollowUp,
 } from '../lib/firestoreService';
 import {
+  computeFollowUpDateIso,
+  formatConsultationModeLabel,
+  formatDisplayDate,
   isAppointmentConfirmed,
   type Appointment,
   type DoctorPublic,
@@ -215,6 +219,9 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [existingRx, setExistingRx] = useState<Prescription | null>(null);
   const [patientMessage, setPatientMessage] = useState('');
+  const [followUpAmount, setFollowUpAmount] = useState<string>('');
+  const [followUpUnit, setFollowUpUnit] = useState<'days' | 'weeks' | 'months'>('days');
+  const [savingFollowUp, setSavingFollowUp] = useState(false);
   const [savingMode, setSavingMode] = useState<'draft' | 'approved' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -234,6 +241,18 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         const match = list.find((rx) => rx.appointmentId === appointment.appointmentId) || null;
         if (match) {
           setExistingRx(match);
+          if (match.followUpDays && match.followUpDays > 0) {
+            if (match.followUpDays % 30 === 0) {
+              setFollowUpAmount(String(match.followUpDays / 30));
+              setFollowUpUnit('months');
+            } else if (match.followUpDays % 7 === 0) {
+              setFollowUpAmount(String(match.followUpDays / 7));
+              setFollowUpUnit('weeks');
+            } else {
+              setFollowUpAmount(String(match.followUpDays));
+              setFollowUpUnit('days');
+            }
+          }
         }
       })
       .catch(() => {
@@ -246,6 +265,49 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
       active = false;
     };
   }, [doctor.doctorId, appointment.appointmentId]);
+
+  const computedFollowUp = useMemo(() => {
+    const n = Number(followUpAmount);
+    if (!Number.isFinite(n) || n <= 0) return { days: 0, label: '', dueIso: '' };
+    const mult = followUpUnit === 'months' ? 30 : followUpUnit === 'weeks' ? 7 : 1;
+    const days = Math.min(365, Math.round(n * mult));
+    const unitLabel =
+      n === 1 ? followUpUnit.replace(/s$/, '') : followUpUnit;
+    const label = `${Math.round(n)} ${unitLabel}`;
+    const dueIso = computeFollowUpDateIso(existingRx?.date || appointment.date, days);
+    return { days, label, dueIso };
+  }, [followUpAmount, followUpUnit, existingRx?.date, appointment.date]);
+
+  const handleSaveApprovedFollowUp = async () => {
+    if (!existingRx) return;
+    setSavingFollowUp(true);
+    setError(null);
+    try {
+      await updatePrescriptionFollowUp(
+        existingRx.prescriptionId,
+        computedFollowUp.days,
+        computedFollowUp.label
+      );
+      setExistingRx((prev) =>
+        prev
+          ? {
+              ...prev,
+              followUpDays: computedFollowUp.days,
+              followUpDuration: computedFollowUp.label,
+            }
+          : null
+      );
+      setNotice(
+        computedFollowUp.days > 0
+          ? `Re-consultation reminder saved: after ${computedFollowUp.label}.`
+          : 'Re-consultation duration cleared.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update follow-up duration.');
+    } finally {
+      setSavingFollowUp(false);
+    }
+  };
 
   const isApproved = existingRx?.status === 'approved';
   const initialSnapshot = useMemo(() => parseInitialSnapshot(existingRx), [existingRx]);
@@ -298,6 +360,8 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         kostha: payload.patientKostha,
         selectedAcharya: payload.selectedAcharya,
         medicosData: mapped.medicosData,
+        followUpDays: computedFollowUp.days > 0 ? computedFollowUp.days : undefined,
+        followUpDuration: computedFollowUp.label || undefined,
         status,
       });
       setExistingRx(saved);
@@ -410,11 +474,18 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
               <User className="w-5 h-5 text-[#D8B45F]" />
             </div>
             <div>
-              <h2 className="font-display text-2xl font-semibold">{appointment.patientName}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-2xl font-semibold">{appointment.patientName}</h2>
+                <span className="px-2 py-0.5 rounded-md bg-[#134E3C] border border-[#C49A3B]/40 text-[10px] font-bold uppercase tracking-wider text-[#D8B45F]">
+                  {appointment.visitType === 'follow_up' ? 'Follow-up' : 'New Registration'}
+                </span>
+              </div>
               <p className="text-xs text-[#D8B45F] tabular-nums">
                 {appointment.patientAge} yrs · {appointment.patientGender}
-                {appointment.patientMobile ? ` · ${appointment.patientMobile}` : ''}
-                {appointment.consultationMode === 'clinic' ? ' · Clinic Visit' : ' · Online'}
+                {appointment.whatsappNumber || appointment.patientMobile
+                  ? ` · +91 ${appointment.whatsappNumber || appointment.patientMobile}`
+                  : ''}
+                {` · ${formatConsultationModeLabel(appointment.consultationMode)}`}
               </p>
               {(appointment.patientWeightKg || appointment.patientHeightCm || appointment.patientBmi) && (
                 <p className="text-[11px] text-[#FAF6EE]/85 tabular-nums mt-0.5">
@@ -437,9 +508,14 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-[#FAF6EE]/15 text-sm">
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#D8B45F]">
-              Chief complaint and duration
+              Chief complaint / symptoms
             </div>
             <p className="mt-1 text-[#FAF6EE]/95 leading-relaxed">{appointment.symptoms}</p>
+            {appointment.symptomDuration && (
+              <p className="mt-1.5 text-xs text-[#D8B45F] font-semibold">
+                Duration: {appointment.symptomDuration}
+              </p>
+            )}
           </div>
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#D8B45F]">
@@ -490,6 +566,85 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             )}
           </div>
         )}
+      </section>
+
+      {/* Re-consultation / Follow-up Duration Box */}
+      <section className="p-4 sm:p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-[#0D3B2E]">
+              Re-consultation / Follow-up Duration
+            </h3>
+            <p className="text-xs text-[#4A645B]">
+              Set after how long the patient should revisit (shown in Patients &amp; Prescription for WhatsApp reminders).
+            </p>
+          </div>
+          {computedFollowUp.dueIso && (
+            <span className="px-2.5 py-1 rounded-lg bg-[#E3EFEA] border border-[#1B6650]/30 text-xs font-semibold text-[#1B6650] tabular-nums">
+              Due: {formatDisplayDate(computedFollowUp.dueIso)}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { label: '7 days', n: '7', u: 'days' as const },
+            { label: '14 days', n: '14', u: 'days' as const },
+            { label: '1 month', n: '1', u: 'months' as const },
+            { label: '3 months', n: '3', u: 'months' as const },
+          ].map((preset) => {
+            const active = followUpAmount === preset.n && followUpUnit === preset.u;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => {
+                  setFollowUpAmount(preset.n);
+                  setFollowUpUnit(preset.u);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
+                    : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:border-[#0D3B2E]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="number"
+              min={0}
+              max={365}
+              value={followUpAmount}
+              onChange={(e) => setFollowUpAmount(e.target.value)}
+              placeholder="Custom"
+              className="w-24 px-3 py-1.5 rounded-lg bg-white border border-[#E4D9BE] text-sm text-[#102A22] tabular-nums"
+            />
+            <select
+              value={followUpUnit}
+              onChange={(e) => setFollowUpUnit(e.target.value as 'days' | 'weeks' | 'months')}
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E]"
+            >
+              <option value="days">Days</option>
+              <option value="weeks">Weeks</option>
+              <option value="months">Months</option>
+            </select>
+          </div>
+
+          {isApproved && existingRx && (
+            <button
+              type="button"
+              disabled={savingFollowUp}
+              onClick={() => void handleSaveApprovedFollowUp()}
+              className="px-4 py-1.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {savingFollowUp ? 'Saving...' : 'Save Reminder'}
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Optional Personal Email Message */}

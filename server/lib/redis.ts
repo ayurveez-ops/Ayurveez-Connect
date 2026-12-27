@@ -66,8 +66,8 @@ function ensureStoreAvailable(): Redis | null {
   return null;
 }
 
-function amountLockKey(roundedBaseRupees: number, paise: number): string {
-  return `avz:amtlock:${roundedBaseRupees}:${paise}`;
+function finalAmountLockKey(amountPaise: number): string {
+  return `avz:finalamt:${amountPaise}`;
 }
 
 function youpiEventKey(bookingId: string): string {
@@ -82,14 +82,26 @@ function welcomeKey(dedupeKey: string): string {
   return `avz:welcome:${dedupeKey}`;
 }
 
-export async function getActivePaiseSet(roundedBaseRupees: number): Promise<Set<number>> {
+/**
+ * Returns the set of final payable amounts (in integer paise) currently locked
+ * across all active orders within [minAmountPaise, maxAmountPaise].
+ */
+export async function getActiveFinalAmountSet(
+  minAmountPaise: number,
+  maxAmountPaise: number
+): Promise<Set<number>> {
   const redis = ensureStoreAvailable();
   const active = new Set<number>();
+  const start = Math.max(1, Math.floor(minAmountPaise));
+  const end = Math.max(start, Math.floor(maxAmountPaise));
+  if (end - start > 200) {
+    throw new Error('Amount lock range is too large.');
+  }
 
   if (redis) {
     const keys: string[] = [];
-    for (let p = 1; p <= 99; p++) {
-      keys.push(amountLockKey(roundedBaseRupees, p));
+    for (let amt = start; amt <= end; amt++) {
+      keys.push(finalAmountLockKey(amt));
     }
     const values = await redis.mget<(AmountLockRecord | string | null)[]>(...keys);
     const nowMs = Date.now();
@@ -101,38 +113,38 @@ export async function getActivePaiseSet(roundedBaseRupees: number): Promise<Set<
           ? (JSON.parse(val) as Partial<AmountLockRecord>)
           : (val as Partial<AmountLockRecord>);
       if (typeof parsed.expiresAtMs !== 'number' || parsed.expiresAtMs > nowMs) {
-        active.add(i + 1);
+        active.add(start + i);
       }
     }
     return active;
   }
 
   const nowMs = Date.now();
-  for (let p = 1; p <= 99; p++) {
-    const key = amountLockKey(roundedBaseRupees, p);
+  for (let amt = start; amt <= end; amt++) {
+    const key = finalAmountLockKey(amt);
     const entry = devAmountLocks.get(key);
     if (!entry) continue;
     if (entry.expiresAtMs <= nowMs) {
       devAmountLocks.delete(key);
     } else {
-      active.add(p);
+      active.add(amt);
     }
   }
   return active;
 }
 
 /**
- * Atomically reserves a unique paise value for 48 hours using SET NX EX.
- * Returns true if reserved, false if another concurrent booking already claimed it.
+ * Atomically reserves a unique FINAL payable amount (in integer paise) for 48 hours
+ * using SET NX EX so concurrent orders never share the same final payable amount.
  */
-export async function acquireAmountLock(
-  roundedBaseRupees: number,
-  paise: number,
+export async function acquireFinalAmountLock(
+  amountPaise: number,
   bookingId: string,
   expiresAtMs: number
 ): Promise<boolean> {
   const redis = ensureStoreAvailable();
-  const key = amountLockKey(roundedBaseRupees, paise);
+  const safeAmt = Math.floor(amountPaise);
+  const key = finalAmountLockKey(safeAmt);
   const record: AmountLockRecord = { bookingId, expiresAtMs };
 
   if (redis) {

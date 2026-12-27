@@ -24,6 +24,113 @@ export const AYURVEEZ_PAYMENT_DETAILS = {
   supportEmail: 'ayurveez@gmail.com',
 } as const;
 
+export const AYURVEEZ_SUPPORT_WHATSAPP = '8271890090';
+
+export type ConsultationMode = 'online' | 'clinic' | 'panchkarma';
+
+export const CONSULTATION_MODE_LABELS: Record<ConsultationMode, string> = {
+  online: 'Online Consultation',
+  clinic: 'Clinic Visit',
+  panchkarma: 'Panchkarma Slot',
+};
+
+export function formatConsultationModeLabel(mode?: ConsultationMode): string {
+  if (!mode) return 'Online Consultation';
+  return CONSULTATION_MODE_LABELS[mode] || 'Online Consultation';
+}
+
+export const DOCTOR_LANGUAGE_OPTIONS = [
+  'English',
+  'Hindi',
+  'Punjabi',
+  'Marathi',
+  'Gujarati',
+  'Bengali',
+  'Tamil',
+  'Telugu',
+  'Kannada',
+  'Malayalam',
+  'Odia',
+  'Urdu',
+  'Other',
+] as const;
+
+export function buildDoctorChangeRequestWhatsAppUrl(input: {
+  doctorName: string;
+  registrationNumber?: string;
+  mobile?: string;
+  fields?: string;
+}): string {
+  const lines = [
+    'Namaste Ayurveez Connect Team,',
+    '',
+    'I would like to request an update to my locked doctor profile / clinic details:',
+    `Doctor Name: ${input.doctorName || '—'}`,
+    input.registrationNumber ? `Registration No.: ${input.registrationNumber}` : '',
+    input.mobile ? `Registered Mobile: ${input.mobile}` : '',
+    input.fields
+      ? `Details to change: ${input.fields}`
+      : 'Details to change: Name / Registration No. / Phone No. / Address / Bank or UPI / Clinic Data',
+    '',
+    'Please help me verify and update these details.',
+  ].filter(Boolean);
+  return `https://wa.me/91${AYURVEEZ_SUPPORT_WHATSAPP}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+export function computeFollowUpDateIso(visitDateIso: string, followUpDays?: number): string | null {
+  if (!followUpDays || !Number.isFinite(followUpDays) || followUpDays <= 0) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(visitDateIso)) return null;
+  const [y, m, d] = visitDateIso.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  dt.setDate(dt.getDate() + Math.round(followUpDays));
+  return toIsoDate(dt.getFullYear(), dt.getMonth(), dt.getDate());
+}
+
+export function buildPatientFollowUpWhatsAppUrl(input: {
+  patientPhone?: string;
+  patientName: string;
+  doctorName: string;
+  doctorWhatsApp?: string;
+  clinicName?: string;
+  visitDate?: string;
+  diagnosis?: string;
+  followUpDuration?: string;
+  followUpDateIso?: string | null;
+  bookingSlug?: string;
+  origin?: string;
+}): string | null {
+  const digits = (input.patientPhone || '').replace(/\D/g, '').slice(-10);
+  if (digits.length !== 10) return null;
+  const docWaDigits = (input.doctorWhatsApp || '').replace(/\D/g, '').slice(-10);
+  const docContactLine = docWaDigits.length === 10 ? `+91-${docWaDigits}` : '';
+  const baseOrigin =
+    input.origin?.trim() ||
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  const cleanOrigin = baseOrigin.replace(/\/+$/, '');
+  const bookingLink =
+    cleanOrigin && input.bookingSlug ? `${cleanOrigin}/dr/${input.bookingSlug}` : '';
+  const cleanDx = stripSampleDraftLabel(input.diagnosis || '');
+  const lines = [
+    `Namaste ${input.patientName} ji,`,
+    '',
+    `I hope you are feeling noticeably better since our consultation${input.visitDate ? ` on ${formatDisplayDate(input.visitDate)}` : ''}${cleanDx ? ` for ${cleanDx}` : ''}.`,
+    '',
+    'In Ayurveda, the first phase starts the healing — the timely follow-up locks in lasting relief and ensures the root cause does not return.',
+    input.followUpDuration
+      ? `Your review was planned after *${input.followUpDuration}*${input.followUpDateIso ? ` (around ${formatDisplayDate(input.followUpDateIso)})` : ''}. Taking just a few minutes now will help us adjust your dose, diet, and next steps at the right time.`
+      : 'It is a great time for a quick check-in so we can review your progress and fine-tune your treatment for lasting results.',
+    '',
+    bookingLink
+      ? `Reserve your follow-up slot directly here:\n${bookingLink}`
+      : 'Please reply with your preferred day and time so we can confirm your follow-up slot.',
+    docContactLine ? `\nDoctor's direct WhatsApp / Call: ${docContactLine}` : '',
+    '',
+    'Wishing you steady recovery and good health,',
+    `*${input.doctorName}*${input.clinicName ? `\n${input.clinicName}` : ''}`,
+  ].filter(Boolean);
+  return `https://wa.me/91${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
 export const AYURVEEZ_PAY_CONFIG = {
   baseUrl: 'https://ayurveez-pg.vercel.app',
   businessName: 'Ayurveez Connect',
@@ -101,10 +208,14 @@ export interface AmountLock {
   roundedRupees: number;
   paise: number;
   amountPaise: number;
+  discountPaise?: number;
+  discountAmount?: number;
   bookingId: string;
   expiresAt?: unknown;
   createdAt?: unknown;
 }
+
+export type OnlineCallType = 'video' | 'phone';
 
 export interface PaymentQuote {
   bookingId: string;
@@ -112,11 +223,15 @@ export interface PaymentQuote {
   doctorName: string;
   date: string;
   slot: string;
+  consultationMode?: ConsultationMode;
+  onlineCallType?: OnlineCallType;
   consultationFee: number;
   platformFeePct: number;
   platformFee: number;
   roundUpDiff: number;
   roundedBaseRupees: number;
+  discountPaise?: number;
+  discountAmount?: number;
   uniquePaise: number;
   matchingAmount: number;
   totalPayable: number;
@@ -136,7 +251,7 @@ export interface UserProfile {
   mobile?: string;
   age?: number;
   gender?: '' | 'Female' | 'Male' | 'Other';
-  preferredLanguage?: Language;
+  preferredLanguage?: string;
   blocked?: boolean;
   blockedReason?: string;
   welcomeEmailSent?: boolean;
@@ -151,6 +266,20 @@ export interface ClinicInfo {
   phone?: string;
 }
 
+export interface ModeSchedule {
+  availableDays: string[];
+  timeSlots: string[];
+  clinicName?: string;
+}
+
+export interface ScheduleByMode {
+  online?: ModeSchedule;
+  clinic?: ModeSchedule;
+  panchkarma?: ModeSchedule;
+}
+
+export type PayoutMethod = 'bank' | 'upi';
+
 export interface DoctorPublic {
   doctorId: string;
   slug: string;
@@ -163,9 +292,16 @@ export interface DoctorPublic {
   specialization?: string;
   bio?: string;
   consultationFee?: number;
+  videoConsultationFee?: number;
+  phoneConsultationFee?: number;
   clinics: ClinicInfo[];
+  runsPanchkarmaClinic?: boolean;
+  panchkarmaClinicSameAsMain?: boolean;
+  panchkarmaClinic?: ClinicInfo;
   availableDays: string[];
   timeSlots: string[];
+  scheduleByMode?: ScheduleByMode;
+  preferredLanguage?: string;
   languages?: string[];
   approvalStatus: ApprovalStatus;
   rejectionReason?: string;
@@ -179,9 +315,19 @@ export interface DoctorPrivate {
   doctorId: string;
   email: string;
   mobile: string;
+  whatsappNumber?: string;
   homeAddress: string;
   certificateName?: string;
   certificateDataUrl?: string;
+  payoutMethod?: PayoutMethod;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfscCode?: string;
+  upiId?: string;
+  payoutConsentGiven?: boolean;
+  payoutConsentAt?: unknown;
+  payoutDetailsLocked?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -197,7 +343,8 @@ export interface Appointment {
   clinicName?: string;
   clinicAddress?: string;
   clinicPhone?: string;
-  consultationMode?: 'online' | 'clinic';
+  consultationMode?: ConsultationMode;
+  onlineCallType?: OnlineCallType;
   patientId: string;
   patientName: string;
   patientEmail?: string;
@@ -209,6 +356,8 @@ export interface Appointment {
   patientWeightKg?: number;
   patientBmi?: number;
   patientGender: 'Female' | 'Male' | 'Other';
+  visitType?: 'new' | 'follow_up';
+  symptomDuration?: string;
   symptoms: string;
   medicalHistory?: string;
   consentGiven: boolean;
@@ -221,6 +370,8 @@ export interface Appointment {
   platformFeePct?: number;
   platformFee?: number;
   roundUpDiff?: number;
+  discountPaise?: number;
+  discountAmount?: number;
   uniquePaise?: number;
   matchingAmount?: number;
   totalPayable?: number;
@@ -275,6 +426,8 @@ export interface Prescription {
   kostha?: string;
   selectedAcharya?: string;
   medicosData?: string;
+  followUpDays?: number;
+  followUpDuration?: string;
   status: 'draft' | 'approved';
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -495,7 +648,9 @@ export function buildWhatsAppVerifyUrl(apt: Appointment): string | null {
     `Date & Time: ${formatDisplayDate(apt.date)} at ${apt.slot}`,
     apt.consultationMode === 'clinic'
       ? `Mode: Clinic Visit${apt.clinicName ? ` (${apt.clinicName})` : ''}`
-      : 'Mode: Online Consultation',
+      : apt.consultationMode === 'panchkarma'
+        ? `Mode: Panchkarma Slot${apt.clinicName ? ` (${apt.clinicName})` : ''}`
+        : 'Mode: Online Consultation',
     apt.consultationLink ? `Meeting Link: ${apt.consultationLink}` : '',
     apt.totalPayable !== undefined ? `Amount Paid: ${formatInr(apt.totalPayable)}` : '',
     '',
@@ -503,6 +658,139 @@ export function buildWhatsAppVerifyUrl(apt: Appointment): string | null {
     '— Ayurveez Connect Team',
   ].filter(Boolean);
   return `https://wa.me/91${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+export function getScheduleForMode(doctor: DoctorPublic, mode: ConsultationMode): ModeSchedule {
+  const specific = doctor.scheduleByMode?.[mode];
+  if (specific && (specific.availableDays?.length || specific.timeSlots?.length || specific.clinicName)) {
+    return {
+      availableDays: Array.isArray(specific.availableDays) ? specific.availableDays : [],
+      timeSlots: Array.isArray(specific.timeSlots) ? specific.timeSlots : [],
+      ...(specific.clinicName ? { clinicName: specific.clinicName } : {}),
+    };
+  }
+  return {
+    availableDays: Array.isArray(doctor.availableDays) ? doctor.availableDays : [],
+    timeSlots: Array.isArray(doctor.timeSlots) ? doctor.timeSlots : [],
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Clinic Inventory & Billing Types
+// -----------------------------------------------------------------------------
+export const INVENTORY_CATEGORIES = [
+  'Churna',
+  'Avaleha',
+  'Vati / Guggulu',
+  'Taila',
+  'Ghrita',
+  'Asava / Arishta',
+  'Syrup / Kwath',
+  'Capsule / Tablet',
+  'Panchkarma',
+  'Raw Herb',
+  'External / Oil',
+  'Other',
+] as const;
+
+export const INVENTORY_UNITS = [
+  'Bottle',
+  'Jar',
+  'Strip',
+  'Pack',
+  'Box',
+  'Nos',
+  'ml',
+  'gm',
+  'kg',
+  'Sachet',
+] as const;
+
+export type InventoryMovementType = 'stock_in' | 'stock_out';
+export type SlipPaymentMode = 'cash' | 'upi' | 'card' | 'credit';
+
+export interface InventoryItem {
+  itemId: string;
+  doctorId: string;
+  name: string;
+  sku?: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  reorderLevel: number;
+  purchasePrice: number;
+  sellingPrice: number;
+  gstPct: number;
+  expiryDate?: string;
+  batchNumber?: string;
+  supplier?: string;
+  rackLocation?: string;
+  tags?: string[];
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface InventoryMovement {
+  movementId: string;
+  doctorId: string;
+  itemId: string;
+  itemName: string;
+  type: InventoryMovementType;
+  quantity: number;
+  previousQty: number;
+  newQty: number;
+  unitCost: number;
+  totalValue: number;
+  reason?: string;
+  slipId?: string;
+  slipNumber?: string;
+  date: string;
+  createdAt?: unknown;
+}
+
+export interface InventorySlipLineItem {
+  itemId: string;
+  name: string;
+  batchNumber?: string;
+  unit: string;
+  qty: number;
+  unitPrice: number;
+  gstPct: number;
+  lineSubtotal: number;
+  lineTax: number;
+  lineTotal: number;
+}
+
+export interface InventorySlip {
+  slipId: string;
+  slipNumber: string;
+  doctorId: string;
+  doctorName: string;
+  doctorDegree?: string;
+  doctorRegNumber?: string;
+  clinicName?: string;
+  clinicAddress?: string;
+  clinicPhone?: string;
+  patientName?: string;
+  patientPhone?: string;
+  date: string;
+  paymentMode: SlipPaymentMode;
+  items: InventorySlipLineItem[];
+  subtotal: number;
+  discountAmount: number;
+  taxAmount: number;
+  grandTotal: number;
+  notes?: string;
+  createdAt?: unknown;
+}
+
+export function daysUntilDate(isoDate?: string, now = new Date()): number | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const target = new Date(y, m - 1, d);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
 }
 
 export function formatDisplayDate(isoDate: string): string {
@@ -556,3 +844,287 @@ export function calculateBmi(
   else if (bmi >= 25) category = 'Overweight';
   return { value: bmi, category };
 }
+
+// -----------------------------------------------------------------------------
+// Clinic Team Management & Salary Tracking Types
+// -----------------------------------------------------------------------------
+export type TeamPaymentMode = 'cash' | 'upi' | 'bank';
+export type TeamPayoutPreference = 'bank' | 'upi' | 'cash';
+export type TeamPermission = 'inventory' | 'patients_rx' | 'queue';
+
+export const TEAM_PERMISSION_OPTIONS: Array<{
+  id: TeamPermission;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'inventory',
+    label: 'Manage Inventory & Billing',
+    description: 'Add/edit stock, adjust quantities, generate billing slips, and view inventory reports.',
+  },
+  {
+    id: 'patients_rx',
+    label: 'Patients & Prescription (Reminders)',
+    description: 'Read-only view of treated patients, revisit timers, and WhatsApp follow-up reminders.',
+  },
+  {
+    id: 'queue',
+    label: "Today's Queue (Read-Only)",
+    description: "Read-only view of today's booked appointments and patient queue status.",
+  },
+];
+
+export interface TeamMember {
+  memberId: string;
+  doctorId: string;
+  name: string;
+  role: string;
+  email?: string;
+  phone: string;
+  whatsappNumber: string;
+  whatsappSameAsPhone?: boolean;
+  age?: number;
+  gender?: '' | 'Female' | 'Male' | 'Other';
+  address?: string;
+  joiningDate: string; // YYYY-MM-DD
+  paymentDay: number; // 1..28
+  salaryInr: number;
+  payoutMethod?: TeamPayoutPreference;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfscCode?: string;
+  upiId?: string;
+  permissions?: TeamPermission[];
+  notes?: string;
+  active: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TeamAccessRecord {
+  doctorId: string;
+  memberId: string;
+  name: string;
+  email: string;
+  role: string;
+  permissions: TeamPermission[];
+  active: boolean;
+  doctorWhatsApp?: string;
+  updatedAt?: unknown;
+}
+
+export interface TeamPayment {
+  paymentId: string;
+  doctorId: string;
+  memberId: string;
+  memberName: string;
+  monthKey: string; // YYYY-MM
+  amountInr: number;
+  paymentDate: string; // YYYY-MM-DD
+  paymentMode: TeamPaymentMode;
+  reference?: string;
+  notes?: string;
+  createdAt?: unknown;
+}
+
+export function getCurrentMonthKey(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function formatMonthKeyLabel(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return monthKey;
+  return new Date(y, m - 1, 1).toLocaleDateString('en-IN', {
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+export type TeamDueStatus =
+  | 'paid'
+  | 'overdue'
+  | 'due_today'
+  | 'due_soon'
+  | 'upcoming'
+  | 'not_joined'
+  | 'inactive';
+
+function getNextMonthDueIso(year: number, month1Based: number, day: number): string {
+  const nextMonthIndex = month1Based; // JS Date month is 0-based, so month1Based gives next month
+  const nextDate = new Date(year, nextMonthIndex, 1);
+  return toIsoDate(nextDate.getFullYear(), nextDate.getMonth(), day);
+}
+
+export function getTeamMemberDueStatus(
+  member: TeamMember,
+  payments: TeamPayment[],
+  monthKey = getCurrentMonthKey(),
+  now = new Date()
+): {
+  status: TeamDueStatus;
+  dueDateIso: string;
+  daysLeft: number | null;
+  paidAmount: number;
+  remainingAmount: number;
+} {
+  const [yRaw, mRaw] = monthKey.split('-').map(Number);
+  const y = yRaw || now.getFullYear();
+  const m = mRaw || now.getMonth() + 1;
+  const safeDay = Math.max(1, Math.min(28, Math.round(member.paymentDay || 1)));
+  const rawDueDateIso = toIsoDate(y, m - 1, safeDay);
+  const paidAmount = payments
+    .filter((p) => p.memberId === member.memberId && p.monthKey === monthKey)
+    .reduce((sum, p) => sum + (Number(p.amountInr) || 0), 0);
+  const remainingAmount = Math.max(0, (Number(member.salaryInr) || 0) - paidAmount);
+
+  if (!member.active) {
+    return {
+      status: 'inactive',
+      dueDateIso: rawDueDateIso,
+      daysLeft: daysUntilDate(rawDueDateIso, now),
+      paidAmount,
+      remainingAmount,
+    };
+  }
+  if (paidAmount >= (Number(member.salaryInr) || 0) && member.salaryInr > 0) {
+    return {
+      status: 'paid',
+      dueDateIso: rawDueDateIso,
+      daysLeft: daysUntilDate(rawDueDateIso, now),
+      paidAmount,
+      remainingAmount: 0,
+    };
+  }
+
+  // Salary is always payable AFTER joining — never due on or before joining date
+  const joinIso = /^\d{4}-\d{2}-\d{2}$/.test(member.joiningDate || '') ? member.joiningDate : '';
+  if (joinIso) {
+    const joinMonthKey = joinIso.slice(0, 7);
+    if (monthKey < joinMonthKey) {
+      const [jy, jm] = joinMonthKey.split('-').map(Number);
+      const joinMonthDue = toIsoDate(jy, jm - 1, safeDay);
+      const firstDueIso = joinMonthDue <= joinIso ? getNextMonthDueIso(jy, jm, safeDay) : joinMonthDue;
+      return {
+        status: 'not_joined',
+        dueDateIso: firstDueIso,
+        daysLeft: daysUntilDate(firstDueIso, now),
+        paidAmount,
+        remainingAmount,
+      };
+    }
+    if (rawDueDateIso <= joinIso) {
+      const firstDueIso = getNextMonthDueIso(y, m, safeDay);
+      return {
+        status: 'upcoming',
+        dueDateIso: firstDueIso,
+        daysLeft: daysUntilDate(firstDueIso, now),
+        paidAmount,
+        remainingAmount,
+      };
+    }
+  }
+
+  const daysLeft = daysUntilDate(rawDueDateIso, now);
+  if (daysLeft === null) {
+    return { status: 'upcoming', dueDateIso: rawDueDateIso, daysLeft, paidAmount, remainingAmount };
+  }
+  if (daysLeft < 0) {
+    return { status: 'overdue', dueDateIso: rawDueDateIso, daysLeft, paidAmount, remainingAmount };
+  }
+  if (daysLeft === 0) {
+    return { status: 'due_today', dueDateIso: rawDueDateIso, daysLeft, paidAmount, remainingAmount };
+  }
+  if (daysLeft <= 5) {
+    return { status: 'due_soon', dueDateIso: rawDueDateIso, daysLeft, paidAmount, remainingAmount };
+  }
+  return { status: 'upcoming', dueDateIso: rawDueDateIso, daysLeft, paidAmount, remainingAmount };
+}
+
+export function buildTeamAppointmentWhatsAppUrl(input: {
+  member: TeamMember;
+  doctorName: string;
+  clinicName?: string;
+  doctorWhatsApp?: string;
+  portalUrl?: string;
+}): string | null {
+  const digits = (input.member.whatsappNumber || input.member.phone || '')
+    .replace(/\D/g, '')
+    .slice(-10);
+  if (digits.length !== 10) return null;
+  const docWaDigits = (input.doctorWhatsApp || '').replace(/\D/g, '').slice(-10);
+  const lines = [
+    `Namaste ${input.member.name} ji,`,
+    '',
+    `Welcome to our team! You have been appointed as *${input.member.role}*${input.clinicName ? ` at *${input.clinicName}*` : ''}.`,
+    '',
+    `Joining Date: ${formatDisplayDate(input.member.joiningDate)}`,
+    `Monthly Salary: ₹${Number(input.member.salaryInr || 0).toLocaleString('en-IN')}`,
+    `Salary Payment Day: ${input.member.paymentDay} of every month`,
+    '',
+    'Your official Appointment Letter image is being shared along with this message. Please review and confirm.',
+    input.portalUrl && input.member.email && (input.member.permissions?.length ?? 0) > 0
+      ? `\nYour Team Panel Link (sign in with ${input.member.email}):\n${input.portalUrl}`
+      : '',
+    docWaDigits.length === 10 ? `\nContact: +91-${docWaDigits}` : '',
+    '',
+    `Warm regards,\n*${input.doctorName}*${input.clinicName ? `\n${input.clinicName}` : ''}`,
+  ].filter(Boolean);
+  return `https://wa.me/91${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+export function buildTeamPortalWhatsAppUrl(input: {
+  member: TeamMember;
+  doctorName: string;
+  clinicName?: string;
+  portalUrl: string;
+}): string | null {
+  const digits = (input.member.whatsappNumber || input.member.phone || '')
+    .replace(/\D/g, '')
+    .slice(-10);
+  if (digits.length !== 10) return null;
+  const permLabels = (input.member.permissions || [])
+    .map((p) => TEAM_PERMISSION_OPTIONS.find((o) => o.id === p)?.label)
+    .filter(Boolean)
+    .join(', ');
+  const lines = [
+    `Namaste ${input.member.name} ji,`,
+    '',
+    `Here is your unique Team Panel link for *${input.clinicName || input.doctorName}*:`,
+    input.portalUrl,
+    '',
+    `Please sign in with Google using your registered email: *${input.member.email || 'your registered email'}*`,
+    permLabels ? `Assigned access: ${permLabels}` : '',
+    '',
+    `Regards,\n*${input.doctorName}*`,
+  ].filter(Boolean);
+  return `https://wa.me/91${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+export function buildTeamSalaryPaidWhatsAppUrl(input: {
+  member: TeamMember;
+  payment: TeamPayment;
+  doctorName: string;
+  clinicName?: string;
+}): string | null {
+  const digits = (input.member.whatsappNumber || input.member.phone || '')
+    .replace(/\D/g, '')
+    .slice(-10);
+  if (digits.length !== 10) return null;
+  const lines = [
+    `Namaste ${input.member.name} ji,`,
+    '',
+    `Your salary for *${formatMonthKeyLabel(input.payment.monthKey)}* has been paid.`,
+    '',
+    `Amount Paid: ₹${Number(input.payment.amountInr || 0).toLocaleString('en-IN')}`,
+    `Date: ${formatDisplayDate(input.payment.paymentDate)}`,
+    `Mode: ${input.payment.paymentMode.toUpperCase()}`,
+    input.payment.reference ? `Ref / UTR: ${input.payment.reference}` : '',
+    '',
+    `Thank you for your dedication!\n*${input.doctorName}*${input.clinicName ? `\n${input.clinicName}` : ''}`,
+  ].filter(Boolean);
+  return `https://wa.me/91${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+

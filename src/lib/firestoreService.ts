@@ -20,6 +20,7 @@ import {
   AYURVEEZ_PAY_CONFIG,
   AYURVEEZ_PAYMENT_DETAILS,
   buildLockId,
+  getTodayIso,
   slugifyDoctorName,
   type AiSuggestionDraft,
   type AmountLock,
@@ -29,13 +30,29 @@ import {
   type CatalogProduct,
   type CatalogProductCategory,
   type ClinicInfo,
+  type ConsultationMode,
   type DoctorPrivate,
   type DoctorPublic,
+  type InventoryItem,
+  type InventoryMovement,
+  type InventoryMovementType,
+  type InventorySlip,
+  type InventorySlipLineItem,
   type MedicineItem,
+  type OnlineCallType,
   type PaymentQuote,
+  type PayoutMethod,
   type PayoutStatus,
   type PlatformSettings,
   type Prescription,
+  type ScheduleByMode,
+  type SlipPaymentMode,
+  type TeamAccessRecord,
+  type TeamMember,
+  type TeamPayment,
+  type TeamPaymentMode,
+  type TeamPayoutPreference,
+  type TeamPermission,
   type UserProfile,
 } from './types';
 
@@ -139,6 +156,7 @@ export interface RegisterDoctorPayload {
   name: string;
   photoURL: string;
   mobile: string;
+  whatsappNumber?: string;
   degree: string;
   experienceYears: number;
   registrationNumber: string;
@@ -146,12 +164,18 @@ export interface RegisterDoctorPayload {
   specialization: string;
   bio: string;
   consultationFee: number;
+  videoConsultationFee?: number;
+  phoneConsultationFee?: number;
   homeAddress: string;
   certificateName: string;
   certificateDataUrl: string;
   clinics: ClinicInfo[];
+  runsPanchkarmaClinic?: boolean;
+  panchkarmaClinicSameAsMain?: boolean;
+  panchkarmaClinic?: ClinicInfo;
   availableDays: string[];
   timeSlots: string[];
+  scheduleByMode?: ScheduleByMode;
   languages: string[];
 }
 
@@ -178,7 +202,36 @@ export async function registerDoctorApplication(payload: RegisterDoctorPayload):
     const existingDoc = await getDoc(doctorRef);
     const existingSlug = await getDoc(slugRef);
 
-    const publicData = {
+    const runsPk = Boolean(payload.runsPanchkarmaClinic);
+    const pkSame = runsPk ? payload.panchkarmaClinicSameAsMain !== false : false;
+    const cleanPkClinic =
+      runsPk && !pkSame && payload.panchkarmaClinic && payload.panchkarmaClinic.name.trim()
+        ? {
+            name: payload.panchkarmaClinic.name.trim().slice(0, 120),
+            address: (payload.panchkarmaClinic.address || '').trim().slice(0, 240),
+            timings: (payload.panchkarmaClinic.timings || '').trim().slice(0, 120),
+            phone: (payload.panchkarmaClinic.phone || '').trim().slice(0, 40),
+          }
+        : undefined;
+
+    const cleanSbm: Record<string, { availableDays: string[]; timeSlots: string[]; clinicName?: string }> = {};
+    if (payload.scheduleByMode) {
+      (['online', 'clinic', 'panchkarma'] as ConsultationMode[]).forEach((m) => {
+        const entry = payload.scheduleByMode?.[m];
+        if (entry) {
+          const item: { availableDays: string[]; timeSlots: string[]; clinicName?: string } = {
+            availableDays: (entry.availableDays || []).slice(0, 7),
+            timeSlots: (entry.timeSlots || []).slice(0, 24),
+          };
+          if (entry.clinicName && entry.clinicName.trim()) {
+            item.clinicName = entry.clinicName.trim().slice(0, 120);
+          }
+          cleanSbm[m] = item;
+        }
+      });
+    }
+
+    const publicData: Record<string, unknown> = {
       doctorId: payload.doctorId,
       slug: chosenSlug,
       name: payload.name.trim().slice(0, 120),
@@ -190,24 +243,38 @@ export async function registerDoctorApplication(payload: RegisterDoctorPayload):
       specialization: (payload.specialization || '').trim().slice(0, 160),
       bio: (payload.bio || '').trim().slice(0, 1000),
       consultationFee: Math.max(0, Math.min(50000, Number(payload.consultationFee) || 0)),
+      ...(payload.videoConsultationFee !== undefined
+        ? { videoConsultationFee: Math.max(0, Math.min(50000, Number(payload.videoConsultationFee) || 0)) }
+        : {}),
+      ...(payload.phoneConsultationFee !== undefined
+        ? { phoneConsultationFee: Math.max(0, Math.min(50000, Number(payload.phoneConsultationFee) || 0)) }
+        : {}),
       clinics: payload.clinics.slice(0, 10).map((c) => ({
         name: c.name.trim().slice(0, 120),
         address: c.address.trim().slice(0, 240),
         timings: c.timings.trim().slice(0, 120),
         phone: (c.phone || '').trim().slice(0, 40),
       })),
+      runsPanchkarmaClinic: runsPk,
+      panchkarmaClinicSameAsMain: pkSame,
+      ...(cleanPkClinic ? { panchkarmaClinic: cleanPkClinic } : {}),
       availableDays: payload.availableDays.slice(0, 7),
       timeSlots: payload.timeSlots.slice(0, 24),
+      ...(Object.keys(cleanSbm).length > 0 ? { scheduleByMode: cleanSbm } : {}),
       languages: payload.languages.slice(0, 6),
       approvalStatus: 'pending' as ApprovalStatus,
       createdAt: existingDoc.exists() ? (existingDoc.data() as DoctorPublic).createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
+    const cleanMobile = payload.mobile.trim().slice(0, 25);
+    const cleanWhatsapp = (payload.whatsappNumber || payload.mobile).trim().slice(0, 25);
+
     const privateData = {
       doctorId: payload.doctorId,
       email: payload.email.trim().slice(0, 200),
-      mobile: payload.mobile.trim().slice(0, 25),
+      mobile: cleanMobile,
+      whatsappNumber: cleanWhatsapp,
       homeAddress: payload.homeAddress.trim().slice(0, 400),
       certificateName: (payload.certificateName || '').slice(0, 200),
       certificateDataUrl: (payload.certificateDataUrl || '').slice(0, 650000),
@@ -240,30 +307,181 @@ export async function registerDoctorApplication(payload: RegisterDoctorPayload):
 export async function updateDoctorScheduleAndClinics(
   doctorId: string,
   updates: {
-    clinics: ClinicInfo[];
-    availableDays: string[];
-    timeSlots: string[];
+    clinics?: ClinicInfo[];
+    runsPanchkarmaClinic?: boolean;
+    panchkarmaClinicSameAsMain?: boolean;
+    panchkarmaClinic?: ClinicInfo;
+    availableDays?: string[];
+    timeSlots?: string[];
+    scheduleByMode?: ScheduleByMode;
+    preferredLanguage?: string;
+    languages?: string[];
+    photoURL?: string;
     consultationFee?: number;
+    videoConsultationFee?: number;
+    phoneConsultationFee?: number;
     bio?: string;
     specialization?: string;
   }
 ): Promise<void> {
   const path = `doctors/${doctorId}`;
   try {
-    await updateDoc(doc(db, 'doctors', doctorId), {
-      clinics: updates.clinics.slice(0, 10).map((c) => ({
+    const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (updates.clinics !== undefined) {
+      clean.clinics = updates.clinics.slice(0, 10).map((c) => ({
         name: c.name.trim().slice(0, 120),
         address: c.address.trim().slice(0, 240),
         timings: c.timings.trim().slice(0, 120),
         phone: (c.phone || '').trim().slice(0, 40),
-      })),
-      availableDays: updates.availableDays.slice(0, 7),
-      timeSlots: updates.timeSlots.slice(0, 24),
-      ...(updates.consultationFee !== undefined ? { consultationFee: updates.consultationFee } : {}),
-      ...(updates.bio !== undefined ? { bio: updates.bio.slice(0, 1000) } : {}),
-      ...(updates.specialization !== undefined
-        ? { specialization: updates.specialization.slice(0, 160) }
-        : {}),
+      }));
+    }
+    if (updates.runsPanchkarmaClinic !== undefined) {
+      clean.runsPanchkarmaClinic = Boolean(updates.runsPanchkarmaClinic);
+    }
+    if (updates.panchkarmaClinicSameAsMain !== undefined) {
+      clean.panchkarmaClinicSameAsMain = Boolean(updates.panchkarmaClinicSameAsMain);
+    }
+    if (updates.panchkarmaClinic !== undefined) {
+      clean.panchkarmaClinic = {
+        name: updates.panchkarmaClinic.name.trim().slice(0, 120),
+        address: updates.panchkarmaClinic.address.trim().slice(0, 240),
+        timings: updates.panchkarmaClinic.timings.trim().slice(0, 120),
+        phone: (updates.panchkarmaClinic.phone || '').trim().slice(0, 40),
+      };
+    }
+    if (updates.availableDays !== undefined) {
+      clean.availableDays = updates.availableDays.slice(0, 7);
+    }
+    if (updates.timeSlots !== undefined) {
+      clean.timeSlots = updates.timeSlots.slice(0, 24);
+    }
+    if (updates.scheduleByMode !== undefined) {
+      const sbm: Record<string, { availableDays: string[]; timeSlots: string[]; clinicName?: string }> = {};
+      (['online', 'clinic', 'panchkarma'] as ConsultationMode[]).forEach((m) => {
+        const entry = updates.scheduleByMode?.[m];
+        if (entry) {
+          const item: { availableDays: string[]; timeSlots: string[]; clinicName?: string } = {
+            availableDays: (entry.availableDays || []).slice(0, 7),
+            timeSlots: (entry.timeSlots || []).slice(0, 24),
+          };
+          if (entry.clinicName && entry.clinicName.trim()) {
+            item.clinicName = entry.clinicName.trim().slice(0, 120);
+          }
+          sbm[m] = item;
+        }
+      });
+      clean.scheduleByMode = sbm;
+    }
+    if (updates.preferredLanguage !== undefined) {
+      clean.preferredLanguage = updates.preferredLanguage.trim().slice(0, 60);
+    }
+    if (updates.languages !== undefined) {
+      clean.languages = updates.languages.slice(0, 6).map((l) => l.trim().slice(0, 40));
+    }
+    if (updates.photoURL !== undefined) {
+      clean.photoURL = updates.photoURL.slice(0, 200000);
+    }
+    if (updates.consultationFee !== undefined) {
+      clean.consultationFee = Math.max(0, Math.min(50000, Number(updates.consultationFee) || 0));
+    }
+    if (updates.videoConsultationFee !== undefined) {
+      clean.videoConsultationFee = Math.max(0, Math.min(50000, Number(updates.videoConsultationFee) || 0));
+    }
+    if (updates.phoneConsultationFee !== undefined) {
+      clean.phoneConsultationFee = Math.max(0, Math.min(50000, Number(updates.phoneConsultationFee) || 0));
+    }
+    if (updates.bio !== undefined) {
+      clean.bio = updates.bio.slice(0, 1000);
+    }
+    if (updates.specialization !== undefined) {
+      clean.specialization = updates.specialization.slice(0, 160);
+    }
+    await updateDoc(doc(db, 'doctors', doctorId), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDoctorPayoutDetails(
+  doctorId: string,
+  updates: {
+    payoutMethod: PayoutMethod;
+    bankAccountName?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfscCode?: string;
+    upiId?: string;
+    consentGiven: boolean;
+  }
+): Promise<void> {
+  const path = `doctor_private/${doctorId}`;
+  try {
+    const clean: Record<string, unknown> = {
+      payoutMethod: updates.payoutMethod,
+      bankAccountName: (updates.bankAccountName || '').trim().slice(0, 120),
+      bankName: (updates.bankName || '').trim().slice(0, 120),
+      bankAccountNumber: (updates.bankAccountNumber || '').trim().slice(0, 40),
+      bankIfscCode: (updates.bankIfscCode || '').trim().toUpperCase().slice(0, 20),
+      upiId: (updates.upiId || '').trim().slice(0, 100),
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.consentGiven) {
+      clean.payoutConsentGiven = true;
+      clean.payoutDetailsLocked = true;
+      clean.payoutConsentAt = serverTimestamp();
+    } else {
+      clean.payoutConsentGiven = false;
+      clean.payoutDetailsLocked = false;
+    }
+    await updateDoc(doc(db, 'doctor_private', doctorId), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDoctorHomeAddress(
+  doctorId: string,
+  homeAddress: string
+): Promise<void> {
+  const path = `doctor_private/${doctorId}`;
+  try {
+    await updateDoc(doc(db, 'doctor_private', doctorId), {
+      homeAddress: homeAddress.trim().slice(0, 400),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDoctorRegistrationNumber(
+  doctorId: string,
+  registrationNumber: string,
+  stateCouncil?: string
+): Promise<void> {
+  const path = `doctors/${doctorId}`;
+  try {
+    const clean: Record<string, unknown> = {
+      registrationNumber: registrationNumber.trim().slice(0, 80),
+      updatedAt: serverTimestamp(),
+    };
+    if (stateCouncil !== undefined) {
+      clean.stateCouncil = stateCouncil.trim().slice(0, 120);
+    }
+    await updateDoc(doc(db, 'doctors', doctorId), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDoctorPrivateMobile(
+  doctorId: string,
+  mobile: string
+): Promise<void> {
+  const path = `doctor_private/${doctorId}`;
+  try {
+    await updateDoc(doc(db, 'doctor_private', doctorId), {
+      mobile: mobile.trim().slice(0, 25),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -293,6 +511,141 @@ export async function adminSetDoctorApproval(
         updatedAt: serverTimestamp(),
       });
     }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminUpdateDoctorRecords(
+  doctorId: string,
+  publicUpdates: {
+    name?: string;
+    degree?: string;
+    experienceYears?: number;
+    registrationNumber?: string;
+    stateCouncil?: string;
+    specialization?: string;
+    consultationFee?: number;
+    videoConsultationFee?: number;
+    phoneConsultationFee?: number;
+    preferredLanguage?: string;
+    clinics?: ClinicInfo[];
+    runsPanchkarmaClinic?: boolean;
+    panchkarmaClinicSameAsMain?: boolean;
+    panchkarmaClinic?: ClinicInfo;
+  },
+  privateUpdates: {
+    mobile?: string;
+    whatsappNumber?: string;
+    homeAddress?: string;
+    payoutMethod?: PayoutMethod;
+    bankAccountName?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankIfscCode?: string;
+    upiId?: string;
+  }
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const path = `doctors/${doctorId}`;
+  try {
+    const batch = writeBatch(db);
+    const cleanPub: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (publicUpdates.name !== undefined) cleanPub.name = publicUpdates.name.trim().slice(0, 120);
+    if (publicUpdates.degree !== undefined) cleanPub.degree = publicUpdates.degree.trim().slice(0, 120);
+    if (publicUpdates.experienceYears !== undefined) {
+      cleanPub.experienceYears = Math.max(0, Math.min(80, Math.round(Number(publicUpdates.experienceYears) || 0)));
+    }
+    if (publicUpdates.registrationNumber !== undefined) {
+      cleanPub.registrationNumber = publicUpdates.registrationNumber.trim().slice(0, 80);
+    }
+    if (publicUpdates.stateCouncil !== undefined) {
+      cleanPub.stateCouncil = publicUpdates.stateCouncil.trim().slice(0, 120);
+    }
+    if (publicUpdates.specialization !== undefined) {
+      cleanPub.specialization = publicUpdates.specialization.trim().slice(0, 160);
+    }
+    if (publicUpdates.consultationFee !== undefined) {
+      cleanPub.consultationFee = Math.max(0, Math.min(50000, Number(publicUpdates.consultationFee) || 0));
+    }
+    if (publicUpdates.videoConsultationFee !== undefined) {
+      cleanPub.videoConsultationFee = Math.max(0, Math.min(50000, Number(publicUpdates.videoConsultationFee) || 0));
+    }
+    if (publicUpdates.phoneConsultationFee !== undefined) {
+      cleanPub.phoneConsultationFee = Math.max(0, Math.min(50000, Number(publicUpdates.phoneConsultationFee) || 0));
+    }
+    if (publicUpdates.preferredLanguage !== undefined) {
+      cleanPub.preferredLanguage = publicUpdates.preferredLanguage.trim().slice(0, 60);
+    }
+    if (publicUpdates.clinics !== undefined) {
+      cleanPub.clinics = publicUpdates.clinics
+        .filter((c) => c.name.trim())
+        .slice(0, 10)
+        .map((c) => ({
+          name: c.name.trim().slice(0, 120),
+          address: (c.address || '').trim().slice(0, 240),
+          timings: (c.timings || '').trim().slice(0, 120),
+          phone: (c.phone || '').trim().slice(0, 40),
+        }));
+    }
+    if (publicUpdates.runsPanchkarmaClinic !== undefined) {
+      cleanPub.runsPanchkarmaClinic = Boolean(publicUpdates.runsPanchkarmaClinic);
+    }
+    if (publicUpdates.panchkarmaClinicSameAsMain !== undefined) {
+      cleanPub.panchkarmaClinicSameAsMain = Boolean(publicUpdates.panchkarmaClinicSameAsMain);
+    }
+    if (publicUpdates.panchkarmaClinic !== undefined && publicUpdates.panchkarmaClinic.name.trim()) {
+      cleanPub.panchkarmaClinic = {
+        name: publicUpdates.panchkarmaClinic.name.trim().slice(0, 120),
+        address: (publicUpdates.panchkarmaClinic.address || '').trim().slice(0, 240),
+        timings: (publicUpdates.panchkarmaClinic.timings || '').trim().slice(0, 120),
+        phone: (publicUpdates.panchkarmaClinic.phone || '').trim().slice(0, 40),
+      };
+    }
+    batch.update(doc(db, 'doctors', doctorId), cleanPub);
+
+    const privRef = doc(db, 'doctor_private', doctorId);
+    const privSnap = await getDoc(privRef);
+    if (privSnap.exists()) {
+      const cleanPriv: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (privateUpdates.mobile !== undefined) cleanPriv.mobile = privateUpdates.mobile.trim().slice(0, 25);
+      if (privateUpdates.whatsappNumber !== undefined) {
+        cleanPriv.whatsappNumber = privateUpdates.whatsappNumber.trim().slice(0, 25);
+      }
+      if (privateUpdates.homeAddress !== undefined) {
+        cleanPriv.homeAddress = privateUpdates.homeAddress.trim().slice(0, 400);
+      }
+      if (privateUpdates.payoutMethod !== undefined) cleanPriv.payoutMethod = privateUpdates.payoutMethod;
+      if (privateUpdates.bankAccountName !== undefined) {
+        cleanPriv.bankAccountName = privateUpdates.bankAccountName.trim().slice(0, 120);
+      }
+      if (privateUpdates.bankName !== undefined) {
+        cleanPriv.bankName = privateUpdates.bankName.trim().slice(0, 120);
+      }
+      if (privateUpdates.bankAccountNumber !== undefined) {
+        cleanPriv.bankAccountNumber = privateUpdates.bankAccountNumber.trim().slice(0, 40);
+      }
+      if (privateUpdates.bankIfscCode !== undefined) {
+        cleanPriv.bankIfscCode = privateUpdates.bankIfscCode.trim().toUpperCase().slice(0, 20);
+      }
+      if (privateUpdates.upiId !== undefined) cleanPriv.upiId = privateUpdates.upiId.trim().slice(0, 100);
+      batch.update(privRef, cleanPriv);
+    }
+
+    if (publicUpdates.name !== undefined || privateUpdates.mobile !== undefined) {
+      const userRef = doc(db, 'users', doctorId);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        const userClean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        if (publicUpdates.name !== undefined) userClean.displayName = publicUpdates.name.trim().slice(0, 120);
+        if (privateUpdates.mobile !== undefined) userClean.mobile = privateUpdates.mobile.trim().slice(0, 25);
+        batch.update(userRef, userClean);
+      }
+    }
+
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -700,12 +1053,18 @@ export async function adminDeleteCatalogProduct(productId: string): Promise<void
   }
 }
 
-export async function getActiveLockedPaiseForBase(roundedRupees: number): Promise<number[]> {
+export async function getActiveLockedAmountsInRange(
+  minAmountPaise: number,
+  maxAmountPaise: number
+): Promise<number[]> {
   try {
+    const start = Math.max(1, Math.floor(minAmountPaise));
+    const end = Math.max(start, Math.floor(maxAmountPaise));
     const q = query(
       collection(db, 'amount_locks'),
-      where('roundedRupees', '==', roundedRupees),
-      limit(100)
+      where('amountPaise', '>=', start),
+      where('amountPaise', '<=', end),
+      limit(150)
     );
     const snap = await getDocs(q);
     const nowMs = Date.now();
@@ -714,8 +1073,8 @@ export async function getActiveLockedPaiseForBase(roundedRupees: number): Promis
       const data = d.data() as AmountLock;
       const exp = data.expiresAt as { toMillis?: () => number } | undefined;
       const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
-      if (expMs > nowMs && Number.isInteger(data.paise) && data.paise >= 1 && data.paise <= 99) {
-        used.push(data.paise);
+      if (expMs > nowMs && Number.isInteger(data.amountPaise) && data.amountPaise >= start && data.amountPaise <= end) {
+        used.push(data.amountPaise);
       }
     });
     return used;
@@ -727,6 +1086,8 @@ export async function getActiveLockedPaiseForBase(roundedRupees: number): Promis
 export async function requestServerPaymentQuote(input: {
   doctorId: string;
   consultationFeeEstimate?: number;
+  consultationMode?: ConsultationMode;
+  onlineCallType?: OnlineCallType;
   date: string;
   slot: string;
 }): Promise<PaymentQuote> {
@@ -737,11 +1098,18 @@ export async function requestServerPaymentQuote(input: {
   const idToken = await currentUser.getIdToken();
   const settings = await getPlatformSettings();
   const estFee = Number(input.consultationFeeEstimate ?? 0);
-  const estBase =
-    estFee > 0
-      ? Math.ceil((Math.round(estFee * 100) + Math.round((estFee * 100 * settings.platformFeePct) / 100)) / 100)
+  const estFeePaise = Math.round(estFee * 100);
+  const estRawTotalPaise =
+    estFeePaise > 0
+      ? estFeePaise + Math.round((estFeePaise * settings.platformFeePct) / 100)
       : 0;
-  const excludePaise = estBase >= 0 ? await getActiveLockedPaiseForBase(estBase) : [];
+  const excludeAmountPaise =
+    estRawTotalPaise >= 2
+      ? await getActiveLockedAmountsInRange(
+          Math.max(1, estRawTotalPaise - 99),
+          Math.max(1, estRawTotalPaise - 1)
+        )
+      : [];
 
   const res = await fetch('/api/payment-quote', {
     method: 'POST',
@@ -751,9 +1119,11 @@ export async function requestServerPaymentQuote(input: {
     },
     body: JSON.stringify({
       doctorId: input.doctorId,
+      consultationMode: input.consultationMode,
+      onlineCallType: input.onlineCallType,
       date: input.date,
       slot: input.slot,
-      excludePaise,
+      excludeAmountPaise,
     }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<PaymentQuote> & { error?: string };
@@ -892,6 +1262,7 @@ export interface GatewayEventsResponse {
   gatewayHost: string;
   syncConfigured: boolean;
   syncHost: string;
+  publicWebhookUrl?: string;
 }
 
 export async function listGatewayEventsForAdmin(): Promise<GatewayEventsResponse> {
@@ -903,6 +1274,7 @@ export async function listGatewayEventsForAdmin(): Promise<GatewayEventsResponse
     gatewayHost: '',
     syncConfigured: false,
     syncHost: '',
+    publicWebhookUrl: 'https://ayurveez-connect.vercel.app/api/youpi/webhook',
   };
   const currentUser = auth.currentUser;
   if (!currentUser) return empty;
@@ -921,6 +1293,10 @@ export async function listGatewayEventsForAdmin(): Promise<GatewayEventsResponse
       gatewayHost: typeof data.gatewayHost === 'string' ? data.gatewayHost : '',
       syncConfigured: Boolean(data.syncConfigured),
       syncHost: typeof data.syncHost === 'string' ? data.syncHost : '',
+      publicWebhookUrl:
+        typeof data.publicWebhookUrl === 'string' && data.publicWebhookUrl
+          ? data.publicWebhookUrl
+          : empty.publicWebhookUrl,
     };
   } catch {
     return empty;
@@ -930,7 +1306,7 @@ export async function listGatewayEventsForAdmin(): Promise<GatewayEventsResponse
 export async function pushGatewaySyncEvent(
   event: string,
   data: Record<string, unknown>
-): Promise<{ synced: boolean; configured: boolean; message: string }> {
+): Promise<{ synced: boolean; configured: boolean; message: string; deliveryId?: string }> {
   const currentUser = auth.currentUser;
   if (!currentUser) return { synced: false, configured: false, message: 'Not signed in.' };
   try {
@@ -947,11 +1323,13 @@ export async function pushGatewaySyncEvent(
       synced?: boolean;
       configured?: boolean;
       message?: string;
+      deliveryId?: string;
     };
     return {
       synced: Boolean(res.ok && json.synced),
       configured: Boolean(json.configured),
       message: typeof json.message === 'string' ? json.message : 'Sync completed.',
+      deliveryId: typeof json.deliveryId === 'string' ? json.deliveryId : undefined,
     };
   } catch {
     return { synced: false, configured: false, message: 'Network error during sync.' };
@@ -961,7 +1339,8 @@ export async function pushGatewaySyncEvent(
 export interface BookAppointmentInput {
   doctor: DoctorPublic;
   clinic: ClinicInfo | null;
-  consultationMode: 'online' | 'clinic';
+  consultationMode: ConsultationMode;
+  onlineCallType?: OnlineCallType;
   patientId: string;
   patientName: string;
   patientEmail: string;
@@ -973,6 +1352,8 @@ export interface BookAppointmentInput {
   patientWeightKg?: number;
   patientBmi?: number;
   patientGender: 'Female' | 'Male' | 'Other';
+  visitType?: 'new' | 'follow_up';
+  symptomDuration?: string;
   symptoms: string;
   medicalHistory: string;
   date: string;
@@ -986,7 +1367,8 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
   const bookingId = quote.bookingId;
   const appointmentId = bookingId;
   const lockId = buildLockId(input.doctor.doctorId, input.date, input.slot);
-  const amountLockId = quote.amountLockId || `${quote.roundedBaseRupees}_${quote.uniquePaise}`;
+  const expectedAmtPaise = Math.max(1, Math.round(Number(quote.amountPaise) || 0));
+  const amountLockId = quote.amountLockId || `amt_${expectedAmtPaise}`;
   const lockRef = doc(db, 'slot_locks', lockId);
   const amountLockRef = doc(db, 'amount_locks', amountLockId);
   const aptRef = doc(db, 'appointments', appointmentId);
@@ -1041,7 +1423,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
           if (amtData.bookingId !== bookingId && expMs > Date.now()) {
             throw new Error(
-              'Another booking just claimed this exact paise amount. Please go back and continue to payment again to get a new amount.'
+              'Another booking just claimed this exact payable amount. Please go back and continue to payment again to get a new unique discount.'
             );
           }
         }
@@ -1057,21 +1439,20 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
             : maxExpMs;
         const expiresAt = Timestamp.fromMillis(targetExpMs);
 
-        const safeRoundedRupees = Math.max(
-          0,
-          Math.min(100000, Math.round(Number(quote.roundedBaseRupees) || 0))
-        );
-        const safeUniquePaise = Math.max(
+        const safeDiscountPaise = Math.max(
           1,
-          Math.min(99, Math.round(Number(quote.uniquePaise) || 1))
+          Math.min(99, Math.round(Number(quote.discountPaise ?? quote.uniquePaise) || 1))
         );
+        const safeDiscountAmount = Number((safeDiscountPaise / 100).toFixed(2));
         const safeAmountPaise = Math.max(
           1,
-          Math.min(
-            10000099,
-            Math.round(Number(quote.amountPaise) || safeRoundedRupees * 100 + safeUniquePaise)
-          )
+          Math.min(10000099, Math.round(Number(quote.amountPaise) || 0))
         );
+        const safeRoundedRupees = Math.max(
+          0,
+          Math.min(100000, Math.floor(safeAmountPaise / 100))
+        );
+        const safeUniquePaise = safeDiscountPaise;
         const safeConsultationFee = Math.max(
           0,
           Math.min(50000, Number(quote.consultationFee) || 0)
@@ -1081,14 +1462,11 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           Math.min(50, Number(quote.platformFeePct) || 0)
         );
         const safePlatformFee = Math.max(0, Math.min(25000, Number(quote.platformFee) || 0));
-        const safeRoundUpDiff = Math.max(0, Math.min(1, Number(quote.roundUpDiff) || 0));
-        const safeMatchingAmount = Math.max(
-          0,
-          Math.min(2, Number(quote.matchingAmount) || safeUniquePaise / 100)
-        );
+        const safeRoundUpDiff = 0;
+        const safeMatchingAmount = safeDiscountAmount;
         const safeTotalPayable = Math.max(
           0,
-          Math.min(100000, Number(quote.totalPayable) || safeAmountPaise / 100)
+          Math.min(100000, Number((safeAmountPaise / 100).toFixed(2)))
         );
 
         tx.set(lockRef, {
@@ -1101,14 +1479,18 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
 
         tx.set(amountLockRef, {
           roundedRupees: safeRoundedRupees,
-          paise: safeUniquePaise,
+          paise: safeAmountPaise % 100,
           amountPaise: safeAmountPaise,
+          discountPaise: safeDiscountPaise,
+          discountAmount: safeDiscountAmount,
           bookingId,
           expiresAt,
           createdAt: now,
         });
 
-        const isClinic = input.consultationMode === 'clinic' && input.clinic;
+        const isClinic =
+          (input.consultationMode === 'clinic' || input.consultationMode === 'panchkarma') &&
+          Boolean(input.clinic);
         const record: Record<string, unknown> = {
           appointmentId,
           bookingId,
@@ -1118,6 +1500,9 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           doctorName: input.doctor.name.trim().slice(0, 120),
           doctorSlug: input.doctor.slug,
           consultationMode: input.consultationMode,
+          ...(input.consultationMode === 'online' && input.onlineCallType
+            ? { onlineCallType: input.onlineCallType }
+            : {}),
           clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
           clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
           clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
@@ -1129,6 +1514,8 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           messageConsent: true,
           patientAge: Math.max(0, Math.min(120, Math.round(input.patientAge))),
           patientGender: input.patientGender,
+          visitType: input.visitType === 'follow_up' ? 'follow_up' : 'new',
+          symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
           symptoms: input.symptoms.trim().slice(0, 1000),
           medicalHistory: input.medicalHistory.trim().slice(0, 1000),
           consentGiven: true,
@@ -1141,6 +1528,8 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           platformFeePct: safePlatformFeePct,
           platformFee: safePlatformFee,
           roundUpDiff: safeRoundUpDiff,
+          discountPaise: safeDiscountPaise,
+          discountAmount: safeDiscountAmount,
           uniquePaise: safeUniquePaise,
           matchingAmount: safeMatchingAmount,
           totalPayable: safeTotalPayable,
@@ -1187,12 +1576,24 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
       }),
       20000,
       'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
-    );
+    ).then(async (apt) => {
+      // Best-effort sync of patient WhatsApp number into their user profile
+      try {
+        await updateDoc(doc(db, 'users', input.patientId), {
+          mobile: cleanWhatsapp,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal — appointment already carries the validated WhatsApp number
+      }
+      return apt;
+    });
   } catch (err) {
     if (
       err instanceof Error &&
       (err.message.includes('just been booked') ||
         err.message.includes('exact paise amount') ||
+        err.message.includes('exact payable amount') ||
         err.message.includes('already been submitted') ||
         err.message.includes('timed out'))
     ) {
@@ -1350,6 +1751,9 @@ export async function adminRejectAppointmentPayment(
       paymentRejectionReason: cleanReason,
       updatedAt: serverTimestamp(),
     });
+    if (apt.amountLockId) {
+      await deleteDoc(doc(db, 'amount_locks', apt.amountLockId)).catch(() => undefined);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1565,6 +1969,8 @@ export async function savePrescriptionRecord(payload: {
   kostha?: string;
   selectedAcharya?: string;
   medicosData?: string;
+  followUpDays?: number;
+  followUpDuration?: string;
   status: 'draft' | 'approved';
 }): Promise<Prescription> {
   const prescriptionId = payload.existingId || makeId('rx');
@@ -1598,6 +2004,14 @@ export async function savePrescriptionRecord(payload: {
     safeMedicosFields.medicosData = payload.medicosData;
   }
 
+  const followUpFields: Record<string, number | string> = {};
+  if (typeof payload.followUpDays === 'number' && Number.isFinite(payload.followUpDays) && payload.followUpDays >= 0) {
+    followUpFields.followUpDays = Math.min(365, Math.round(payload.followUpDays));
+  }
+  if (typeof payload.followUpDuration === 'string' && payload.followUpDuration.trim()) {
+    followUpFields.followUpDuration = payload.followUpDuration.trim().slice(0, 60);
+  }
+
   try {
     if (payload.existingId) {
       await updateDoc(rxRef, {
@@ -1608,6 +2022,7 @@ export async function savePrescriptionRecord(payload: {
         lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
         aiDraftUsed: payload.aiDraftUsed,
         ...safeMedicosFields,
+        ...followUpFields,
         status: payload.status,
         clinicName: (payload.appointment.clinicName || payload.doctor.clinics[0]?.name || '').slice(0, 160),
         clinicAddress: (payload.appointment.clinicAddress || payload.doctor.clinics[0]?.address || '').slice(0, 300),
@@ -1644,6 +2059,7 @@ export async function savePrescriptionRecord(payload: {
       lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
       aiDraftUsed: payload.aiDraftUsed,
       ...safeMedicosFields,
+      ...followUpFields,
       status: payload.status,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1655,6 +2071,24 @@ export async function savePrescriptionRecord(payload: {
     return record as Prescription;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function updatePrescriptionFollowUp(
+  prescriptionId: string,
+  followUpDays: number,
+  followUpDuration: string
+): Promise<void> {
+  const path = `prescriptions/${prescriptionId}`;
+  try {
+    const cleanDays = Math.max(0, Math.min(365, Math.round(Number(followUpDays) || 0)));
+    await updateDoc(doc(db, 'prescriptions', prescriptionId), {
+      followUpDays: cleanDays,
+      followUpDuration: followUpDuration.trim().slice(0, 60),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -1724,5 +2158,711 @@ export async function triggerPrescriptionEmail(
       configured: true,
       message: 'Network error while sending prescription email.',
     };
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Doctor Clinic Inventory, Stock Movements & Billing Slips
+// -----------------------------------------------------------------------------
+export async function listDoctorInventoryItems(doctorId: string): Promise<InventoryItem[]> {
+  const path = `doctors/${doctorId}/inventory_items`;
+  try {
+    const q = query(
+      collection(db, 'doctors', doctorId, 'inventory_items'),
+      where('doctorId', '==', doctorId),
+      limit(300)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as InventoryItem)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function listDoctorInventoryMovements(doctorId: string): Promise<InventoryMovement[]> {
+  const path = `doctors/${doctorId}/inventory_movements`;
+  try {
+    const q = query(
+      collection(db, 'doctors', doctorId, 'inventory_movements'),
+      where('doctorId', '==', doctorId),
+      limit(400)
+    );
+    const snap = await getDocs(q);
+    const toMs = (x: InventoryMovement) => {
+      const r = x.createdAt as { toMillis?: () => number; seconds?: number } | undefined;
+      if (r && typeof r.toMillis === 'function') return r.toMillis();
+      if (r && typeof r.seconds === 'number') return r.seconds * 1000;
+      return 0;
+    };
+    return snap.docs
+      .map((d) => d.data() as InventoryMovement)
+      .sort((a, b) => toMs(b) - toMs(a) || b.date.localeCompare(a.date));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function listDoctorInventorySlips(doctorId: string): Promise<InventorySlip[]> {
+  const path = `doctors/${doctorId}/inventory_slips`;
+  try {
+    const q = query(
+      collection(db, 'doctors', doctorId, 'inventory_slips'),
+      where('doctorId', '==', doctorId),
+      limit(300)
+    );
+    const snap = await getDocs(q);
+    const toMs = (x: InventorySlip) => {
+      const r = x.createdAt as { toMillis?: () => number; seconds?: number } | undefined;
+      if (r && typeof r.toMillis === 'function') return r.toMillis();
+      if (r && typeof r.seconds === 'number') return r.seconds * 1000;
+      return 0;
+    };
+    return snap.docs
+      .map((d) => d.data() as InventorySlip)
+      .sort((a, b) => toMs(b) - toMs(a) || b.date.localeCompare(a.date));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export interface SaveInventoryItemInput {
+  itemId?: string;
+  name: string;
+  sku?: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  reorderLevel: number;
+  purchasePrice: number;
+  sellingPrice: number;
+  gstPct: number;
+  expiryDate?: string;
+  batchNumber?: string;
+  supplier?: string;
+  rackLocation?: string;
+  tags?: string[];
+  notes?: string;
+}
+
+export async function saveDoctorInventoryItem(
+  doctorId: string,
+  input: SaveInventoryItemInput
+): Promise<InventoryItem> {
+  const isNew = !input.itemId;
+  const itemId = input.itemId || makeId('inv');
+  const itemRef = doc(db, 'doctors', doctorId, 'inventory_items', itemId);
+  const path = `doctors/${doctorId}/inventory_items/${itemId}`;
+  const cleanQty = Math.max(0, Math.min(1000000, Number(input.quantity) || 0));
+  const cleanPurchase = Math.max(0, Math.min(1000000, Math.round((Number(input.purchasePrice) || 0) * 100) / 100));
+  const cleanSelling = Math.max(0, Math.min(1000000, Math.round((Number(input.sellingPrice) || 0) * 100) / 100));
+  const cleanReorder = Math.max(0, Math.min(100000, Number(input.reorderLevel) || 0));
+  const cleanGst = Math.max(0, Math.min(28, Number(input.gstPct) || 0));
+  const cleanExpiry =
+    input.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(input.expiryDate.trim())
+      ? input.expiryDate.trim()
+      : '';
+  const cleanTags = (input.tags || [])
+    .map((t) => t.trim().slice(0, 24))
+    .filter(Boolean)
+    .slice(0, 6);
+
+  try {
+    if (isNew) {
+      const batch = writeBatch(db);
+      const record = {
+        itemId,
+        doctorId,
+        name: input.name.trim().slice(0, 140),
+        sku: (input.sku || '').trim().slice(0, 60),
+        category: (input.category || 'Other').trim().slice(0, 60),
+        unit: (input.unit || 'Bottle').trim().slice(0, 30),
+        quantity: cleanQty,
+        reorderLevel: cleanReorder,
+        purchasePrice: cleanPurchase,
+        sellingPrice: cleanSelling,
+        gstPct: cleanGst,
+        expiryDate: cleanExpiry,
+        batchNumber: (input.batchNumber || '').trim().slice(0, 60),
+        supplier: (input.supplier || '').trim().slice(0, 120),
+        rackLocation: (input.rackLocation || '').trim().slice(0, 60),
+        tags: cleanTags,
+        notes: (input.notes || '').trim().slice(0, 400),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      batch.set(itemRef, record);
+
+      if (cleanQty > 0) {
+        const movementId = makeId('mov');
+        const movRef = doc(db, 'doctors', doctorId, 'inventory_movements', movementId);
+        batch.set(movRef, {
+          movementId,
+          doctorId,
+          itemId,
+          itemName: record.name,
+          type: 'stock_in' as InventoryMovementType,
+          quantity: cleanQty,
+          previousQty: 0,
+          newQty: cleanQty,
+          unitCost: cleanPurchase,
+          totalValue: Math.round(cleanQty * cleanPurchase * 100) / 100,
+          reason: 'Opening stock',
+          slipId: '',
+          slipNumber: '',
+          date: getTodayIso(),
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      return record as InventoryItem;
+    }
+
+    const existingSnap = await getDoc(itemRef);
+    if (!existingSnap.exists()) {
+      throw new Error('Inventory item not found.');
+    }
+    const prev = existingSnap.data() as InventoryItem;
+    const diff = cleanQty - (Number(prev.quantity) || 0);
+    const batch = writeBatch(db);
+    const updates = {
+      name: input.name.trim().slice(0, 140),
+      sku: (input.sku || '').trim().slice(0, 60),
+      category: (input.category || 'Other').trim().slice(0, 60),
+      unit: (input.unit || 'Bottle').trim().slice(0, 30),
+      quantity: cleanQty,
+      reorderLevel: cleanReorder,
+      purchasePrice: cleanPurchase,
+      sellingPrice: cleanSelling,
+      gstPct: cleanGst,
+      expiryDate: cleanExpiry,
+      batchNumber: (input.batchNumber || '').trim().slice(0, 60),
+      supplier: (input.supplier || '').trim().slice(0, 120),
+      rackLocation: (input.rackLocation || '').trim().slice(0, 60),
+      tags: cleanTags,
+      notes: (input.notes || '').trim().slice(0, 400),
+      updatedAt: serverTimestamp(),
+    };
+    batch.update(itemRef, updates);
+
+    if (diff !== 0) {
+      const movementId = makeId('mov');
+      const movRef = doc(db, 'doctors', doctorId, 'inventory_movements', movementId);
+      const absQty = Math.abs(diff);
+      const unitCost = diff > 0 ? cleanPurchase : cleanSelling;
+      batch.set(movRef, {
+        movementId,
+        doctorId,
+        itemId,
+        itemName: updates.name,
+        type: (diff > 0 ? 'stock_in' : 'stock_out') as InventoryMovementType,
+        quantity: absQty,
+        previousQty: Number(prev.quantity) || 0,
+        newQty: cleanQty,
+        unitCost,
+        totalValue: Math.round(absQty * unitCost * 100) / 100,
+        reason: 'Manual edit adjustment',
+        slipId: '',
+        slipNumber: '',
+        date: getTodayIso(),
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return { ...prev, ...updates } as InventoryItem;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteDoctorInventoryItem(
+  doctorId: string,
+  itemId: string
+): Promise<void> {
+  const path = `doctors/${doctorId}/inventory_items/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'doctors', doctorId, 'inventory_items', itemId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function adjustDoctorInventoryStock(
+  doctorId: string,
+  input: {
+    itemId: string;
+    type: InventoryMovementType;
+    quantity: number;
+    unitCost?: number;
+    reason: string;
+    date?: string;
+  }
+): Promise<{ item: InventoryItem; movement: InventoryMovement }> {
+  const qty = Number(input.quantity);
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Quantity must be greater than zero.');
+  }
+  const itemRef = doc(db, 'doctors', doctorId, 'inventory_items', input.itemId);
+  const path = `doctors/${doctorId}/inventory_items/${input.itemId}`;
+  const movementId = makeId('mov');
+  const movRef = doc(db, 'doctors', doctorId, 'inventory_movements', movementId);
+  const cleanDate =
+    input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : getTodayIso();
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(itemRef);
+      if (!snap.exists()) {
+        throw new Error('Inventory item not found.');
+      }
+      const prev = snap.data() as InventoryItem;
+      const previousQty = Number(prev.quantity) || 0;
+      const newQty = input.type === 'stock_in' ? previousQty + qty : previousQty - qty;
+      if (newQty < 0) {
+        throw new Error(`Not enough stock. Available: ${previousQty} ${prev.unit}.`);
+      }
+      const unitCost =
+        input.unitCost !== undefined && Number.isFinite(input.unitCost) && input.unitCost >= 0
+          ? Math.round(input.unitCost * 100) / 100
+          : input.type === 'stock_in'
+            ? prev.purchasePrice
+            : prev.sellingPrice;
+
+      tx.update(itemRef, {
+        quantity: newQty,
+        updatedAt: serverTimestamp(),
+      });
+
+      const movement = {
+        movementId,
+        doctorId,
+        itemId: prev.itemId,
+        itemName: prev.name,
+        type: input.type,
+        quantity: qty,
+        previousQty,
+        newQty,
+        unitCost,
+        totalValue: Math.round(qty * unitCost * 100) / 100,
+        reason: (input.reason || (input.type === 'stock_in' ? 'Restock' : 'Dispensed')).trim().slice(0, 200),
+        slipId: '',
+        slipNumber: '',
+        date: cleanDate,
+        createdAt: serverTimestamp(),
+      };
+      tx.set(movRef, movement);
+
+      return {
+        item: { ...prev, quantity: newQty },
+        movement: movement as InventoryMovement,
+      };
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('Not enough stock') || err.message.includes('not found'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function createDoctorInventorySlip(
+  doctor: DoctorPublic,
+  input: {
+    patientName: string;
+    patientPhone: string;
+    paymentMode: SlipPaymentMode;
+    discountAmount: number;
+    notes: string;
+    date?: string;
+    lines: Array<{
+      itemId: string;
+      qty: number;
+      unitPrice: number;
+      gstPct: number;
+    }>;
+  }
+): Promise<InventorySlip> {
+  if (!input.lines.length) {
+    throw new Error('Add at least one item to generate a bill.');
+  }
+  const doctorId = doctor.doctorId;
+  const slipId = makeId('slip');
+  const cleanDate =
+    input.date && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : getTodayIso();
+  const compactDate = cleanDate.replace(/-/g, '').slice(2);
+  const slipNumber = `INV-${compactDate}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const slipRef = doc(db, 'doctors', doctorId, 'inventory_slips', slipId);
+  const path = `doctors/${doctorId}/inventory_slips/${slipId}`;
+  const clinic = doctor.clinics[0];
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      // Read all items sequentially first inside transaction
+      const snapshots: Array<{ ref: ReturnType<typeof doc>; item: InventoryItem; line: (typeof input.lines)[number] }> = [];
+      for (const line of input.lines.slice(0, 30)) {
+        const qty = Number(line.qty);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          throw new Error('All billed item quantities must be greater than zero.');
+        }
+        const ref = doc(db, 'doctors', doctorId, 'inventory_items', line.itemId);
+        const snap = await tx.get(ref);
+        if (!snap.exists()) {
+          throw new Error('One of the selected items no longer exists.');
+        }
+        const item = snap.data() as InventoryItem;
+        if ((Number(item.quantity) || 0) < qty) {
+          throw new Error(`Insufficient stock for "${item.name}". Available: ${item.quantity} ${item.unit}.`);
+        }
+        snapshots.push({ ref, item, line });
+      }
+
+      const builtItems: InventorySlipLineItem[] = [];
+      let subtotal = 0;
+      let taxAmount = 0;
+
+      for (const { ref, item, line } of snapshots) {
+        const qty = Number(line.qty);
+        const unitPrice = Math.max(0, Math.round((Number(line.unitPrice) || 0) * 100) / 100);
+        const gstPct = Math.max(0, Math.min(28, Number(line.gstPct) || 0));
+        const lineSubtotal = Math.round(qty * unitPrice * 100) / 100;
+        const lineTax = Math.round(lineSubtotal * (gstPct / 100) * 100) / 100;
+        const lineTotal = Math.round((lineSubtotal + lineTax) * 100) / 100;
+
+        subtotal += lineSubtotal;
+        taxAmount += lineTax;
+
+        builtItems.push({
+          itemId: item.itemId,
+          name: item.name,
+          batchNumber: item.batchNumber || '',
+          unit: item.unit,
+          qty,
+          unitPrice,
+          gstPct,
+          lineSubtotal,
+          lineTax,
+          lineTotal,
+        });
+
+        const previousQty = Number(item.quantity) || 0;
+        const newQty = Math.max(0, Math.round((previousQty - qty) * 1000) / 1000);
+        tx.update(ref, {
+          quantity: newQty,
+          updatedAt: serverTimestamp(),
+        });
+
+        const movId = makeId('mov');
+        const movRef = doc(db, 'doctors', doctorId, 'inventory_movements', movId);
+        tx.set(movRef, {
+          movementId: movId,
+          doctorId,
+          itemId: item.itemId,
+          itemName: item.name,
+          type: 'stock_out' as InventoryMovementType,
+          quantity: qty,
+          previousQty,
+          newQty,
+          unitCost: unitPrice,
+          totalValue: lineTotal,
+          reason: `Billed (${slipNumber})${input.patientName.trim() ? ` - ${input.patientName.trim()}` : ''}`.slice(0, 200),
+          slipId,
+          slipNumber,
+          date: cleanDate,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      subtotal = Math.round(subtotal * 100) / 100;
+      taxAmount = Math.round(taxAmount * 100) / 100;
+      const discountAmount = Math.max(
+        0,
+        Math.min(subtotal + taxAmount, Math.round((Number(input.discountAmount) || 0) * 100) / 100)
+      );
+      const grandTotal = Math.max(0, Math.round((subtotal + taxAmount - discountAmount) * 100) / 100);
+
+      const slipRecord = {
+        slipId,
+        slipNumber,
+        doctorId,
+        doctorName: doctor.name.trim().slice(0, 120),
+        doctorDegree: (doctor.degree || '').trim().slice(0, 120),
+        doctorRegNumber: (doctor.registrationNumber || '').trim().slice(0, 80),
+        clinicName: (clinic?.name || '').trim().slice(0, 160),
+        clinicAddress: (clinic?.address || '').trim().slice(0, 300),
+        clinicPhone: (clinic?.phone || '').trim().slice(0, 40),
+        patientName: input.patientName.trim().slice(0, 120),
+        patientPhone: input.patientPhone.trim().slice(0, 25),
+        date: cleanDate,
+        paymentMode: input.paymentMode,
+        items: builtItems,
+        subtotal,
+        discountAmount,
+        taxAmount,
+        grandTotal,
+        notes: input.notes.trim().slice(0, 400),
+        createdAt: serverTimestamp(),
+      };
+      tx.set(slipRef, slipRecord);
+      return slipRecord as InventorySlip;
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Insufficient stock') ||
+        err.message.includes('no longer exists') ||
+        err.message.includes('quantities must be greater'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Doctor Team Management & Salary Tracking
+// -----------------------------------------------------------------------------
+export async function listDoctorTeamMembers(doctorId: string): Promise<TeamMember[]> {
+  const path = `doctors/${doctorId}/team_members`;
+  try {
+    const q = query(
+      collection(db, 'doctors', doctorId, 'team_members'),
+      where('doctorId', '==', doctorId)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as TeamMember)
+      .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export interface SaveTeamMemberInput {
+  memberId?: string;
+  name: string;
+  role: string;
+  email?: string;
+  phone: string;
+  whatsappNumber: string;
+  whatsappSameAsPhone?: boolean;
+  age?: number;
+  gender?: '' | 'Female' | 'Male' | 'Other';
+  address?: string;
+  joiningDate: string;
+  paymentDay: number;
+  salaryInr: number;
+  payoutMethod?: TeamPayoutPreference;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfscCode?: string;
+  upiId?: string;
+  permissions?: TeamPermission[];
+  notes?: string;
+  active: boolean;
+  previousEmail?: string;
+  doctorWhatsApp?: string;
+}
+
+const VALID_TEAM_PERMS: TeamPermission[] = ['inventory', 'patients_rx', 'queue'];
+
+function sanitizeTeamPermissions(perms?: TeamPermission[]): TeamPermission[] {
+  if (!Array.isArray(perms)) return [];
+  const seen = new Set<TeamPermission>();
+  perms.forEach((p) => {
+    if (VALID_TEAM_PERMS.includes(p)) seen.add(p);
+  });
+  return Array.from(seen).slice(0, 3);
+}
+
+export async function saveDoctorTeamMember(
+  doctorId: string,
+  input: SaveTeamMemberInput
+): Promise<TeamMember> {
+  const isNew = !input.memberId;
+  const memberId =
+    input.memberId || `tm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `doctors/${doctorId}/team_members/${memberId}`;
+  const cleanPhone = input.phone.replace(/\D/g, '').slice(-10) || input.phone.trim().slice(0, 25);
+  const cleanWa = input.whatsappSameAsPhone
+    ? cleanPhone
+    : input.whatsappNumber.replace(/\D/g, '').slice(-10) || cleanPhone;
+  const cleanEmail = (input.email || '').trim().toLowerCase().slice(0, 200);
+  const prevEmail = (input.previousEmail || '').trim().toLowerCase().slice(0, 200);
+  const cleanPerms = sanitizeTeamPermissions(input.permissions);
+  const docWa = (input.doctorWhatsApp || '').replace(/\D/g, '').slice(-10);
+
+  try {
+    const ref = doc(db, 'doctors', doctorId, 'team_members', memberId);
+    const payload: Record<string, unknown> = {
+      memberId,
+      doctorId,
+      name: input.name.trim().slice(0, 120),
+      role: input.role.trim().slice(0, 80),
+      email: cleanEmail,
+      phone: cleanPhone.slice(0, 25),
+      whatsappNumber: cleanWa.slice(0, 25),
+      whatsappSameAsPhone: Boolean(input.whatsappSameAsPhone),
+      gender: input.gender || '',
+      address: (input.address || '').trim().slice(0, 400),
+      joiningDate: input.joiningDate,
+      paymentDay: Math.max(1, Math.min(28, Math.round(Number(input.paymentDay) || 1))),
+      salaryInr: Math.max(0, Math.min(10000000, Math.round((Number(input.salaryInr) || 0) * 100) / 100)),
+      payoutMethod: (input.payoutMethod || 'bank') as TeamPayoutPreference,
+      bankAccountName: (input.bankAccountName || '').trim().slice(0, 120),
+      bankName: (input.bankName || '').trim().slice(0, 120),
+      bankAccountNumber: (input.bankAccountNumber || '').trim().slice(0, 40),
+      bankIfscCode: (input.bankIfscCode || '').trim().toUpperCase().slice(0, 20),
+      upiId: (input.upiId || '').trim().slice(0, 100),
+      permissions: cleanPerms,
+      notes: (input.notes || '').trim().slice(0, 400),
+      active: Boolean(input.active),
+      updatedAt: serverTimestamp(),
+    };
+    if (input.age !== undefined && Number.isFinite(input.age) && input.age >= 0 && input.age <= 100) {
+      payload.age = Math.round(input.age);
+    }
+
+    const batch = writeBatch(db);
+    if (isNew) {
+      payload.createdAt = serverTimestamp();
+      batch.set(ref, payload);
+    } else {
+      const { memberId: _m, doctorId: _d, ...updateFields } = payload;
+      void _m;
+      void _d;
+      batch.update(ref, updateFields);
+    }
+
+    // Remove previous email access record if email changed
+    if (prevEmail && prevEmail.includes('@') && prevEmail !== cleanEmail) {
+      batch.delete(doc(db, 'doctors', doctorId, 'team_access', prevEmail));
+    }
+
+    // Sync lightweight email-keyed team_access lookup doc for staff portal RBAC
+    if (cleanEmail && cleanEmail.includes('@')) {
+      const accessRef = doc(db, 'doctors', doctorId, 'team_access', cleanEmail);
+      if (cleanPerms.length > 0) {
+        batch.set(accessRef, {
+          doctorId,
+          memberId,
+          name: input.name.trim().slice(0, 120),
+          email: cleanEmail,
+          role: input.role.trim().slice(0, 80),
+          permissions: cleanPerms,
+          active: Boolean(input.active),
+          doctorWhatsApp: docWa,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.delete(accessRef);
+      }
+    }
+
+    await batch.commit();
+    return payload as unknown as TeamMember;
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDoctorTeamMember(
+  doctorId: string,
+  memberId: string,
+  email?: string
+): Promise<void> {
+  const path = `doctors/${doctorId}/team_members/${memberId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'doctors', doctorId, 'team_members', memberId));
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (cleanEmail && cleanEmail.includes('@')) {
+      batch.delete(doc(db, 'doctors', doctorId, 'team_access', cleanEmail));
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function getTeamAccessForCurrentUser(
+  doctorId: string,
+  email: string
+): Promise<TeamAccessRecord | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) return null;
+  const path = `doctors/${doctorId}/team_access/${cleanEmail}`;
+  try {
+    const snap = await getDoc(doc(db, 'doctors', doctorId, 'team_access', cleanEmail));
+    if (!snap.exists()) return null;
+    return snap.data() as TeamAccessRecord;
+  } catch (err) {
+    console.warn('[team_access] get failed:', path, err);
+    return null;
+  }
+}
+
+export async function listDoctorTeamPayments(doctorId: string): Promise<TeamPayment[]> {
+  const path = `doctors/${doctorId}/team_payments`;
+  try {
+    const q = query(
+      collection(db, 'doctors', doctorId, 'team_payments'),
+      where('doctorId', '==', doctorId)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as TeamPayment)
+      .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function recordDoctorTeamPayment(
+  doctorId: string,
+  input: {
+    memberId: string;
+    memberName: string;
+    monthKey: string;
+    amountInr: number;
+    paymentDate: string;
+    paymentMode: TeamPaymentMode;
+    reference?: string;
+    notes?: string;
+  }
+): Promise<TeamPayment> {
+  const paymentId = `tp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `doctors/${doctorId}/team_payments/${paymentId}`;
+  try {
+    const payload = {
+      paymentId,
+      doctorId,
+      memberId: input.memberId,
+      memberName: input.memberName.trim().slice(0, 120),
+      monthKey: input.monthKey,
+      amountInr: Math.max(0.01, Math.min(10000000, Math.round((Number(input.amountInr) || 0) * 100) / 100)),
+      paymentDate: input.paymentDate,
+      paymentMode: input.paymentMode,
+      reference: (input.reference || '').trim().slice(0, 120),
+      notes: (input.notes || '').trim().slice(0, 400),
+      createdAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'doctors', doctorId, 'team_payments', paymentId), payload);
+    return payload as TeamPayment;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteDoctorTeamPayment(
+  doctorId: string,
+  paymentId: string
+): Promise<void> {
+  const path = `doctors/${doctorId}/team_payments/${paymentId}`;
+  try {
+    await deleteDoc(doc(db, 'doctors', doctorId, 'team_payments', paymentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
